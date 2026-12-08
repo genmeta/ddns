@@ -105,10 +105,12 @@ the H3 lease. Loopback-only or empty scopes validate the credentials without
 starting network work. Dropping the publisher withdraws its mDNS records and
 cancels external renewal.
 
-For a custom H3 origin, `H3Resolver::new(origin)` creates an anonymous query
-source that verifies signed records against the DHTTP root CA. The publisher's
-leaf certificate must verify directly against that root. Initialize DHTTP and
-register a system DNS source for H3 bootstrap when using it directly.
+For a trusted H3 origin, `H3Resolver::new(origin)` creates an anonymous query
+source over authenticated DHTTP. The origin authorizes publishers for the names
+it serves. The resolver verifies each record signature using the publisher
+certificate in the response and selects answers for the requested name.
+Initialize DHTTP and register a system DNS source for H3 bootstrap when using
+it directly.
 `DdnsPublisher` supports manual publication and withdrawal.
 `Mdns` supports manually managed bindings and interface-specific publications.
 
