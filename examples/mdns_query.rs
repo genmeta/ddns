@@ -1,9 +1,9 @@
 use std::net::IpAddr;
 
 use clap::Parser;
-use ddns::{mdns::MdnsResolver, resolvers::DHTTP_MDNS_SERVICE_DOMAIN};
+use ddns::{DHTTP_MDNS_SERVICE_DOMAIN, Mdns, MdnsBinding};
 use futures::StreamExt;
-use qresolve::Resolve;
+use qdns::Resolve;
 
 #[derive(Debug, Parser)]
 struct Args {
@@ -18,7 +18,8 @@ struct Args {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    let mdns = MdnsResolver::bind(DHTTP_MDNS_SERVICE_DOMAIN, args.device, args.ip).await?;
+    let mdns = Mdns::new(DHTTP_MDNS_SERVICE_DOMAIN)?;
+    mdns.upsert(MdnsBinding::new(args.device, args.ip)).await?;
     let records = mdns.lookup(&args.host, "443", None).await?;
     for record in records.collect::<Vec<_>>().await {
         println!("{record:?}");
