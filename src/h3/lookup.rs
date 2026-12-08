@@ -1,14 +1,9 @@
-use std::{
-    fmt, io,
-    sync::{Arc, LazyLock},
-    time::Duration,
-};
+use std::{fmt, io, sync::Arc, time::Duration};
 
 use futures::{FutureExt, future};
 use qdns::{
     EndpointAddr, Family, Publish, PublishFuture, RecordStream, Resolve, ResolveFuture, Source,
 };
-use qtls::CertificateDer;
 use url::Url;
 
 use super::{
@@ -18,7 +13,6 @@ use super::{
 use crate::{
     candidates::{EndpointCandidates, EndpointLookup, append_endpoint_lookup_query},
     name::{dns_name_matches, parse_dhttp_lookup},
-    wire::CertVerifier,
 };
 
 const MAX_LOOKUP_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -28,25 +22,15 @@ const LOOKUP_REQUEST_ATTEMPTS: usize = 3;
 /// Resolves DHTTP names using authenticated DNS answers from an HTTP/3 origin.
 pub struct H3Resolver {
     server_origin: Url,
-    endpoint: dhttp::Endpoint,
-    verifier: CertVerifier,
 }
 
 impl H3Resolver {
-    /// Query anonymously, verifying signed records against the DHTTP root CA.
-    /// Initialize DHTTP and register a bootstrap resolver (for example,
-    /// `qdns::SystemDNS`) before making requests.
+    /// Query anonymously over authenticated DHTTP.
+    /// The origin authorizes publishers for the names it serves.
+    /// Initialize DHTTP and register a bootstrap resolver before making requests.
     pub fn new(server_origin: Url) -> Result<Self, InvalidServerOrigin> {
         validate_server_origin(&server_origin)?;
-        static VERIFIER: LazyLock<CertVerifier> = LazyLock::new(|| {
-            CertVerifier::new([CertificateDer::from(dhttp::DHTTP_ROOT_CA_DER)], [])
-                .expect("bundled DHTTP root CA is valid")
-        });
-        Ok(Self {
-            server_origin,
-            endpoint: dhttp::Endpoint::anonymous(),
-            verifier: VERIFIER.clone(),
-        })
+        Ok(Self { server_origin })
     }
 
     pub async fn lookup(
@@ -76,11 +60,11 @@ impl H3Resolver {
         let lookup = requested.with_exact_override(sequence);
         let host = host.to_ascii_lowercase();
         let url = lookup_url(&self.server_origin, &host, lookup);
-        let body = lookup_response_with_retry(&self.endpoint, &url).await?;
+        let body = lookup_response_with_retry(&url).await?;
         let source = Source::Doh {
             url: Arc::from(self.server_origin.origin().ascii_serialization()),
         };
-        decode_lookup_response(&host, lookup, source, &body, &self.verifier)
+        decode_lookup_response(&host, lookup, source, &body)
     }
 }
 
@@ -129,12 +113,9 @@ fn lookup_url(server_origin: &Url, name: &str, lookup: EndpointLookup) -> Url {
     url
 }
 
-async fn lookup_response_with_retry(
-    endpoint: &dhttp::Endpoint,
-    url: &url::Url,
-) -> Result<bytes::Bytes, H3LookupError> {
+async fn lookup_response_with_retry(url: &url::Url) -> Result<bytes::Bytes, H3LookupError> {
     for attempt in 1..=LOOKUP_REQUEST_ATTEMPTS {
-        match tokio::time::timeout(LOOKUP_REQUEST_TIMEOUT, lookup_response(endpoint, url)).await {
+        match tokio::time::timeout(LOOKUP_REQUEST_TIMEOUT, lookup_response(url)).await {
             Ok(Ok(response)) => return Ok(response),
             Ok(Err(error)) if attempt < LOOKUP_REQUEST_ATTEMPTS && is_retryable(&error) => {
                 tracing::debug!(attempt, %error, "H3 DNS lookup failed; retrying");
@@ -191,12 +172,9 @@ fn is_retryable(error: &H3LookupError) -> bool {
     }
 }
 
-async fn lookup_response(
-    endpoint: &dhttp::Endpoint,
-    url: &url::Url,
-) -> Result<bytes::Bytes, H3LookupError> {
+async fn lookup_response(url: &url::Url) -> Result<bytes::Bytes, H3LookupError> {
     let uri = url.as_str().parse().expect("validated HTTPS URL is a URI");
-    let response = endpoint
+    let response = dhttp::Endpoint::anonymous()
         .get(uri)
         .await
         .map_err(|source| H3LookupError::Request { source })?;

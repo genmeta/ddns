@@ -1,5 +1,5 @@
 use dhttp_identity::{certificate::CertificateSequence, name::DhttpName};
-use rustls::pki_types::DnsName;
+use rustls_pki_types::DnsName;
 
 pub(crate) fn is_dhttp_host(host: &str) -> bool {
     let host = host.trim_end_matches('.');

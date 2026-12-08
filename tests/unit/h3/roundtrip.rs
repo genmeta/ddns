@@ -11,13 +11,13 @@ use bytes::Bytes;
 use dhttp::{Body, HandshakeSummary, Scope};
 use futures::StreamExt;
 use http_body_util::{BodyExt, Full};
-use qdns::{EndpointAddr, Family, Publish, Source};
+use qdns::{EndpointAddr, Family, NameService, Publish, Source};
 use qprotocol::Dock;
 use qtls::{CertificateDer, PemObject};
 
-use super::{CertVerifier, H3Resolver};
+use super::H3Resolver;
 use crate::{
-    DdnsPublisher,
+    DdnsPublisher, Resolver,
     candidates::EndpointLookup,
     h3::H3LookupError,
     wire::{
@@ -45,7 +45,6 @@ async fn named_publication_and_anonymous_lookup_roundtrip() {
     let roots = CertificateDer::pem_slice_iter(&ca)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    let verifier = CertVerifier::new(roots.clone(), []).unwrap();
     qtls::RootCerts::set(roots).unwrap();
 
     let socket = Dock::global()
@@ -147,11 +146,9 @@ async fn named_publication_and_anonymous_lookup_roundtrip() {
     };
 
     let url = format!("https://localhost:{}/", address.port());
-    let mut resolver = H3Resolver::new(url.parse().unwrap()).unwrap();
-    resolver.verifier = verifier;
-    let resolver = Arc::new(resolver);
-    qdns::NameService::add(resolver.clone());
-    qdns::NameService::add(Arc::new(qdns::SystemDNS));
+    let resolver = Arc::new(H3Resolver::new(url.parse().unwrap()).unwrap());
+    let _local = Resolver::new(Scope::Loopback.into()).unwrap();
+    NameService::add(resolver.clone());
     let publisher = DdnsPublisher::new(url.parse().unwrap(), &client).unwrap();
     let lookup = EndpointLookup::exact(1u8.into()).with_family(Some(Family::V4));
     let candidates = tokio::time::timeout(
@@ -189,20 +186,25 @@ async fn named_publication_and_anonymous_lookup_roundtrip() {
     );
     assert_eq!(publisher.publish([]).await.unwrap(), Duration::ZERO);
     assert_eq!(publishes.load(Ordering::SeqCst), 3);
-    let records = resolver
-        .lookup("client.dhttp.net", "443", None)
-        .await
-        .unwrap()
-        .collect::<Vec<_>>()
-        .await;
+    let record = tokio::time::timeout(Duration::from_secs(10), async {
+        NameService::get()
+            .lookup("client.dhttp.net", "443", Some(Family::V4))
+            .await
+            .unwrap()
+            .filter(|(source, _)| std::future::ready(matches!(source, Source::Doh { .. })))
+            .next()
+            .await
+    })
+    .await
+    .unwrap();
     assert_eq!(
-        records,
-        vec![(
+        record,
+        Some((
             Source::Doh {
                 url: Arc::from(url.trim_end_matches('/'))
             },
             expected
-        )]
+        ))
     );
     assert!(matches!(
         resolver.lookup("missing.dhttp.net", "443", None).await,

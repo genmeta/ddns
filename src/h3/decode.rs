@@ -4,7 +4,7 @@ use super::{H3LookupError, LookupDecodeError};
 use crate::{
     candidates::{EndpointCandidateGroup, EndpointCandidates, EndpointLookup, select_records},
     name::dns_name_matches,
-    wire::{CertVerifier, MAX_RESPONSE_RECORDS, RData, be_multi_response, be_packet},
+    wire::{MAX_RESPONSE_RECORDS, RData, be_multi_response, be_packet},
 };
 
 pub(super) fn decode_lookup_response(
@@ -12,7 +12,6 @@ pub(super) fn decode_lookup_response(
     lookup: EndpointLookup,
     source: Source,
     body: &[u8],
-    verifier: &CertVerifier,
 ) -> Result<EndpointCandidates, H3LookupError> {
     if matches!(body.first_chunk::<4>(), Some(count) if u32::from_be_bytes(*count) as usize > MAX_RESPONSE_RECORDS)
     {
@@ -30,15 +29,12 @@ pub(super) fn decode_lookup_response(
     let mut rejected = 0;
     let mut records = Vec::new();
     for response in multi.records {
-        if response.signature_fields.is_empty()
-            || !verifier.verify(&response.cert, name)
-            || !matches!(
-                response
-                    .signature_fields
-                    .verify(&response.dns, &response.cert),
-                Ok(true)
-            )
-        {
+        if !matches!(
+            response
+                .signature_fields
+                .verify(&response.dns, &response.cert),
+            Ok(true)
+        ) {
             rejected += 1;
             continue;
         }

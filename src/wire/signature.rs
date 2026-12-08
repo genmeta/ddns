@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use qtls::{LocalAuthority, SignError as AuthoritySignError, SignatureScheme};
 use ring::digest::{SHA256, digest};
-use rustls::pki_types::SubjectPublicKeyInfoDer;
+use rustls_pki_types::SubjectPublicKeyInfoDer;
 use snafu::Snafu;
 use x509_parser::{
     oid_registry::{

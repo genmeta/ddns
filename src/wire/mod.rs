@@ -2,12 +2,10 @@
 
 mod response;
 mod signature;
-mod verifier;
 
 pub(crate) use response::MAX_RESPONSE_RECORDS;
 pub use response::{MultiResponse, ResponseRecord, WriteMultiResponse, be_multi_response};
 pub use signature::*;
-pub(crate) use verifier::CertVerifier;
 
 pub use crate::core::{
     parser,
