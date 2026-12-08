@@ -47,15 +47,13 @@ jobs:
         run: cargo +nightly fmt -- --check
 
       - name: Run clippy
-        run: cargo +nightly clippy --all-targets --all-features -- -D warnings
+        run: cargo +nightly clippy --all-targets -- -D warnings
 
       - name: Test crate
-        run: cargo +nightly test --all-features --all-targets
+        run: cargo +nightly test --all-targets
 
-      - name: Check standalone backend features
-        run: |
-          cargo +nightly check --no-default-features --features http --lib
-          cargo +nightly check --no-default-features --features h3 --lib
+      - name: Check library
+        run: cargo +nightly check --lib
 
       - name: Authenticate to crates.io
         if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')

@@ -1,22 +1,21 @@
-#[cfg(any(feature = "h3", feature = "http"))]
-mod api;
 mod bootstrap;
+mod name;
+mod publisher;
+mod resolver;
+mod system;
 
+pub mod candidates;
 pub mod core;
-#[cfg(feature = "h3")]
 pub mod h3;
-#[cfg(feature = "h3")]
-pub use h3::H3Resolver;
-#[cfg(feature = "http")]
-pub mod http;
-#[cfg(feature = "mdns")]
 pub mod mdns;
-pub mod publishers;
-#[cfg(all(feature = "h3", feature = "http", feature = "mdns"))]
-mod resolver_config;
-pub mod resolvers;
-#[cfg(all(feature = "h3", feature = "http", feature = "mdns"))]
-pub use resolver_config::{DnsScheme, install_resolvers};
+pub mod wire;
+
+pub use bootstrap::{DHTTP_BOOTSTRAP_URL, DHTTP_MDNS_SERVICE_DOMAIN, DHTTP_NAME_SERVICE};
+pub use h3::{DdnsPublisher, H3Resolver};
+pub use mdns::{Mdns, MdnsBinding};
+pub use publisher::{PublishError, Publisher};
+pub use resolver::{Resolver, ResolverError};
 
 #[cfg(test)]
+#[path = "../tests/common/authority.rs"]
 mod test_support;

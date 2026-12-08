@@ -32,38 +32,3 @@ fn main() {
 fn env_or_default(name: &str, default: &str) -> String {
     env::var(name).unwrap_or_else(|_| default.to_owned())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_env_uses_genmeta_production_defaults() {
-        let name = format!("__DDNS_MISSING_BOOTSTRAP_{}", std::process::id());
-
-        assert_eq!(
-            env_or_default(&name, DEFAULT_NAME_SERVICE),
-            "https://ddns.genmeta.net"
-        );
-        assert_eq!(
-            env_or_default(&name, DEFAULT_BOOTSTRAP_URL),
-            "https://bootstrap.genmeta.net:20002"
-        );
-        assert_eq!(
-            env_or_default(&name, DEFAULT_MDNS_SERVICE_DOMAIN),
-            "_dhttp.local"
-        );
-    }
-
-    #[test]
-    fn default_urls_use_expected_authorities() {
-        assert_eq!(
-            DEFAULT_NAME_SERVICE.strip_prefix("https://"),
-            Some("ddns.genmeta.net")
-        );
-        assert_eq!(
-            DEFAULT_BOOTSTRAP_URL.strip_prefix("https://"),
-            Some("bootstrap.genmeta.net:20002")
-        );
-    }
-}

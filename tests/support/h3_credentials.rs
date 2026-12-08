@@ -1,7 +1,11 @@
 use std::{fs, path::Path, process::Command};
 
+use dhttp::Endpoint;
+use qtls::{CertificateDer, PemObject, PrivateKeyDer};
+
 fn openssl(root: &Path, args: &[&str]) {
-    let output = Command::new("openssl")
+    let executable = std::env::var_os("DHTTP_TEST_OPENSSL").unwrap_or_else(|| "openssl".into());
+    let output = Command::new(executable)
         .args(args)
         .current_dir(root)
         .output()
@@ -11,6 +15,17 @@ fn openssl(root: &Path, args: &[&str]) {
         "openssl {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+pub fn load(root: &Path, profile: &str, name: &str) -> Endpoint {
+    let ssl = root.join(profile).join("ssl");
+    let pem = fs::read(ssl.join("fullchain.crt")).unwrap();
+    let chain = CertificateDer::pem_slice_iter(&pem)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_file(ssl.join("privkey.pem")).unwrap();
+    let ocsp = fs::read(ssl.join("stapling.ocsp")).unwrap();
+    Endpoint::from(qbase::endpoint::Endpoint::new(name, chain, key, ocsp).unwrap())
 }
 
 // Generate fresh certificates and signed OCSP responses. Production verification stays enabled.
@@ -105,6 +120,8 @@ pub fn generate(root: &Path, names: &[(&str, &str)]) {
             root,
             &[
                 "ocsp",
+                "-rmd",
+                "sha256",
                 "-index",
                 "index.txt",
                 "-rsigner",
@@ -118,7 +135,7 @@ pub fn generate(root: &Path, names: &[(&str, &str)]) {
                 "-cert",
                 &cert,
                 "-respout",
-                &format!("{directory}/ocsp.der"),
+                &format!("{directory}/stapling.ocsp"),
                 "-ndays",
                 "1",
             ],

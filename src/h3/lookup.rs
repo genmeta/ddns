@@ -1,124 +1,142 @@
-use std::{io, sync::Arc};
+use std::{
+    fmt, io,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
-use futures::StreamExt;
-use qresolve::{Family, RecordStream, Source};
+use futures::{FutureExt, future};
+use qdns::{
+    EndpointAddr, Family, Publish, PublishFuture, RecordStream, Resolve, ResolveFuture, Source,
+};
+use qtls::CertificateDer;
+use url::Url;
 
 use super::{
-    H3LookupError, H3Resolver, LOOKUP_REQUEST_ATTEMPTS, LOOKUP_REQUEST_TIMEOUT, ReadBodyError,
-    cache::LookupKey, read_body_limited,
+    H3LookupError, InvalidServerOrigin, ReadBodyError, decode::decode_lookup_response,
+    read_body_limited, validate_server_origin,
 };
 use crate::{
-    api::{LookupSemanticError, MAX_LOOKUP_RESPONSE_BYTES},
-    resolvers::endpoint_candidates::{
-        EndpointCandidates, EndpointLookup, ResolveEndpointCandidates,
-    },
+    candidates::{EndpointCandidates, EndpointLookup, append_endpoint_lookup_query},
+    name::{dns_name_matches, parse_dhttp_lookup},
+    wire::CertVerifier,
 };
 
+const MAX_LOOKUP_RESPONSE_BYTES: usize = 1024 * 1024;
+const LOOKUP_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const LOOKUP_REQUEST_ATTEMPTS: usize = 3;
+
+/// Resolves DHTTP names using authenticated DNS answers from an HTTP/3 origin.
+pub struct H3Resolver {
+    server_origin: Url,
+    endpoint: dhttp::Endpoint,
+    verifier: CertVerifier,
+}
+
 impl H3Resolver {
+    /// Query anonymously, verifying signed records against the DHTTP root CA.
+    /// Initialize DHTTP and register a bootstrap resolver (for example,
+    /// `qdns::SystemDNS`) before making requests.
+    pub fn new(server_origin: Url) -> Result<Self, InvalidServerOrigin> {
+        validate_server_origin(&server_origin)?;
+        static VERIFIER: LazyLock<CertVerifier> = LazyLock::new(|| {
+            CertVerifier::new([CertificateDer::from(dhttp::DHTTP_ROOT_CA_DER)], [])
+                .expect("bundled DHTTP root CA is valid")
+        });
+        Ok(Self {
+            server_origin,
+            endpoint: dhttp::Endpoint::anonymous(),
+            verifier: VERIFIER.clone(),
+        })
+    }
+
     pub async fn lookup(
         &self,
         hostname: &str,
         _servname: &str,
         family: Option<Family>,
     ) -> Result<RecordStream, H3LookupError> {
-        let host = hostname
-            .rsplit_once(':')
-            .filter(|(host, suffix)| {
-                !host.contains(':')
-                    && !suffix.is_empty()
-                    && suffix.bytes().all(|b| b.is_ascii_digit())
-            })
-            .map_or(hostname, |(host, _)| host)
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
-        if host != "dhttp.net" && !host.ends_with(".dhttp.net") {
-            return Err(H3LookupError::NoRecordFound);
-        }
-        let candidates = self
-            .lookup_candidates(hostname, EndpointLookup::default().with_family(family))
-            .await?;
-        let source = Source::H3 {
-            server: Arc::from(self.server_origin.origin().ascii_serialization()),
-        };
-        Ok(
-            futures::stream::iter(candidates.groups.into_iter().flat_map(move |group| {
-                let source = source.clone();
-                group
-                    .endpoints
-                    .into_iter()
-                    .map(move |endpoint| (source.clone(), endpoint))
-            }))
-            .boxed(),
-        )
+        self.lookup_candidates(hostname, EndpointLookup::default().with_family(family))
+            .await
+            .map(EndpointCandidates::into_record_stream)
     }
 
-    async fn lookup_candidates(
+    pub async fn lookup_candidates(
         &self,
         name: &str,
         requested: EndpointLookup,
     ) -> Result<EndpointCandidates, H3LookupError> {
-        let (name, legacy_sequence) = crate::resolvers::endpoint_lookup_name_and_sequence(name)
-            .ok_or(H3LookupError::InvalidName)?;
-        // The global dhttp resolver can call us while bootstrapping our own origin.
-        // Let the other registered sources resolve it instead of recursively sending H3.
-        if self.server_origin.host_str().is_some_and(|host| {
-            host.trim_end_matches('.')
-                .eq_ignore_ascii_case(name.trim_end_matches('.'))
-        }) {
+        let (host, sequence) = parse_dhttp_lookup(name).ok_or(H3LookupError::NoRecordFound)?;
+        if self
+            .server_origin
+            .host_str()
+            .is_some_and(|origin| dns_name_matches(origin, host))
+        {
             return Err(H3LookupError::NoRecordFound);
         }
-        let endpoint = self.endpoint.as_ref();
-        let lookup = crate::api::exact_override(requested, legacy_sequence);
-        let key = LookupKey::new(name, lookup);
-        if let Some(cached) = self.cache.get(&key) {
-            return Ok((*cached).clone());
-        }
-
-        let url = crate::api::lookup_url(&self.server_origin, name, lookup);
-        tracing::debug!(host = name, %url, named = endpoint.is_some(), "H3 DNS lookup started");
-        let (headers, body) =
-            lookup_response_with_retry(endpoint, &url)
-                .await
-                .map_err(|error| {
-                    tracing::debug!(host = name, %url, %error, "H3 DNS lookup failed");
-                    error
-                })?;
-        let source = Source::H3 {
-            server: Arc::from(self.server_origin.origin().ascii_serialization()),
+        let lookup = requested.with_exact_override(sequence);
+        let host = host.to_ascii_lowercase();
+        let url = lookup_url(&self.server_origin, &host, lookup);
+        let body = lookup_response_with_retry(&self.endpoint, &url).await?;
+        let source = Source::Doh {
+            url: Arc::from(self.server_origin.origin().ascii_serialization()),
         };
-        let answer = crate::api::decode_lookup_response(name, lookup, source, &headers, &body)
-            .map_err(map_semantic_error)
-            .map_err(|error| {
-                tracing::debug!(host = name, %url, %error, bytes = body.len(), "H3 DNS lookup response rejected");
-                error
-            })?;
-        let candidates = Arc::new(answer.candidates);
-        self.cache.insert(key, candidates.clone(), answer.ttl);
-        Ok((*candidates).clone())
+        decode_lookup_response(&host, lookup, source, &body, &self.verifier)
     }
 }
 
-fn map_semantic_error(error: LookupSemanticError) -> H3LookupError {
-    match error {
-        LookupSemanticError::Decode(source) => H3LookupError::Decode { source },
-        LookupSemanticError::NoRecordFound => H3LookupError::NoRecordFound,
-        LookupSemanticError::NoUsableRecord => H3LookupError::NoUsableRecord,
+impl fmt::Debug for H3Resolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("H3Resolver")
+            .field("server_origin", &self.server_origin)
+            .finish_non_exhaustive()
     }
+}
+
+impl fmt::Display for H3Resolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "H3 DNS Resolver({})", self.server_origin)
+    }
+}
+
+impl Publish for H3Resolver {
+    fn publish<'a>(&'a self, _: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
+        future::ready(Ok(())).boxed()
+    }
+}
+
+impl Resolve for H3Resolver {
+    fn lookup<'a>(
+        &'a self,
+        hostname: &'a str,
+        servname: &'a str,
+        family: Option<Family>,
+    ) -> ResolveFuture<'a> {
+        async move {
+            self.lookup(hostname, servname, family)
+                .await
+                .map_err(io::Error::other)
+        }
+        .boxed()
+    }
+}
+
+fn lookup_url(server_origin: &Url, name: &str, lookup: EndpointLookup) -> Url {
+    let mut url = server_origin
+        .join("/api/v2/lookup")
+        .expect("fixed lookup path is a valid URL");
+    url.query_pairs_mut().append_pair("host", name);
+    append_endpoint_lookup_query(&mut url, lookup);
+    url
 }
 
 async fn lookup_response_with_retry(
-    endpoint: Option<&dhttp::Endpoint>,
+    endpoint: &dhttp::Endpoint,
     url: &url::Url,
-) -> Result<(http::HeaderMap, bytes::Bytes), H3LookupError> {
+) -> Result<bytes::Bytes, H3LookupError> {
     for attempt in 1..=LOOKUP_REQUEST_ATTEMPTS {
         match tokio::time::timeout(LOOKUP_REQUEST_TIMEOUT, lookup_response(endpoint, url)).await {
             Ok(Ok(response)) => return Ok(response),
-            Ok(Err(error))
-                if matches!(
-                    error,
-                    H3LookupError::Request { .. } | H3LookupError::Body { .. }
-                ) && attempt < LOOKUP_REQUEST_ATTEMPTS =>
-            {
+            Ok(Err(error)) if attempt < LOOKUP_REQUEST_ATTEMPTS && is_retryable(&error) => {
                 tracing::debug!(attempt, %error, "H3 DNS lookup failed; retrying");
             }
             Ok(Err(error)) => return Err(error),
@@ -132,20 +150,54 @@ async fn lookup_response_with_retry(
                 });
             }
         }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     unreachable!("the final lookup attempt returns")
 }
 
+fn is_retryable(error: &H3LookupError) -> bool {
+    fn transient_io(error: &io::Error) -> bool {
+        matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::UnexpectedEof
+        )
+    }
+
+    fn transient_request(error: &dhttp::Error) -> bool {
+        match error {
+            dhttp::Error::Http3(error) => matches!(
+                error.code,
+                dhttp::Http3ErrorCode::NoError
+                    | dhttp::Http3ErrorCode::InternalError
+                    | dhttp::Http3ErrorCode::RequestCancelled
+                    | dhttp::Http3ErrorCode::RequestIncomplete
+            ),
+            dhttp::Error::Io(error) => transient_io(error),
+            _ => false,
+        }
+    }
+
+    match error {
+        H3LookupError::Request { source } | H3LookupError::Body { source } => {
+            transient_request(source)
+        }
+        _ => false,
+    }
+}
+
 async fn lookup_response(
-    endpoint: Option<&dhttp::Endpoint>,
+    endpoint: &dhttp::Endpoint,
     url: &url::Url,
-) -> Result<(http::HeaderMap, bytes::Bytes), H3LookupError> {
+) -> Result<bytes::Bytes, H3LookupError> {
     let uri = url.as_str().parse().expect("validated HTTPS URL is a URI");
-    let request = match endpoint {
-        Some(endpoint) => endpoint.get(uri),
-        None => dhttp::Anonymous.get(uri),
-    };
-    let response = request
+    let response = endpoint
+        .get(uri)
         .await
         .map_err(|source| H3LookupError::Request { source })?;
     tracing::debug!(%url, status = %response.status(), headers = ?response.headers(), "H3 DNS lookup response");
@@ -154,47 +206,22 @@ async fn lookup_response(
         http::StatusCode::NOT_FOUND => return Err(H3LookupError::NoRecordFound),
         status => return Err(H3LookupError::Status { status }),
     }
-    let (parts, body) = response.into_parts();
-    let body = read_body_limited(body, MAX_LOOKUP_RESPONSE_BYTES)
+    read_body_limited(response.into_body(), MAX_LOOKUP_RESPONSE_BYTES)
         .await
         .map_err(|error| match error {
-            ReadBodyError::Body(source) => H3LookupError::Body { source },
+            ReadBodyError::Body(source) => H3LookupError::Body {
+                source: dhttp::Error::from(source),
+            },
             ReadBodyError::TooLarge => H3LookupError::ResponseTooLarge {
                 limit: MAX_LOOKUP_RESPONSE_BYTES,
             },
-        })?;
-    Ok((parts.headers, body))
-}
-
-impl ResolveEndpointCandidates for H3Resolver {
-    fn lookup_endpoint_candidates<'a>(
-        &'a self,
-        name: &'a str,
-        lookup: EndpointLookup,
-    ) -> crate::resolvers::endpoint_candidates::EndpointCandidateFuture<'a> {
-        Box::pin(async move {
-            self.lookup_candidates(name, lookup)
-                .await
-                .map_err(io::Error::other)
         })
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "../../tests/unit/h3/lookup.rs"]
+mod tests;
 
-    #[test]
-    fn lookup_url_encodes_exact_sequence() {
-        let lookup = EndpointLookup::exact(dhttp_home::certificate::CertificateSequence::from(1u8));
-        assert_eq!(
-            crate::api::lookup_url(
-                &url::Url::parse("https://dns.example/").unwrap(),
-                "demo.dhttp.net",
-                lookup,
-            )
-            .as_str(),
-            "https://dns.example/api/v2/lookup?host=demo.dhttp.net&sequence=1"
-        );
-    }
-}
+#[cfg(test)]
+#[path = "../../tests/unit/h3/roundtrip.rs"]
+mod roundtrip;

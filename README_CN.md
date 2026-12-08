@@ -97,12 +97,27 @@ E 记录提供候选地址，实际可达性仍由连接层验证；[DQuic](http
 
 ## DNS 解析
 
-DHttp 域名可以通过 mDNS 和 DoH 查询；传统域名仍由 System DNS 解析应用可按名字和网络环境组合这些方式：
+Cargo 包名为 `dyns`，Rust 库名为 `ddns`，内置 mDNS 和 HTTP/3 支持。
+`Resolver` 和 `Publisher` 在 `Scope::Internal` 使用 mDNS，在 `Scope::External` 使用 HTTP/3。
+服务端和工具可直接使用 `ddns::wire` 编解码 DNS 包、E 记录和签名响应。
+
+调用 `dhttp::init().await` 后，使用 `Resolver::new(scopes)` 向 `qdns::NameService` 注册所选查询源。
+系统 DNS 始终启用，未指定地址族时并发查询 IPv4 和 IPv6。内网解析会跟随 DHTTP 的本地绑定变化。
+调用 `resolver.refresh().await` 可重建 mDNS 监听，调用 `resolver.shutdown().await` 可关闭监听。
+
+`Publisher::new(&endpoint, scopes)` 要求端点具备合法的 DHTTP 名称和主证书（`ClientAndServer`）。
+内网发布使用当前活跃的 mDNS 解析器，外网发布跟随 DHTTP 的外网地址并续租 H3 记录。
+仅选择回环或传入空范围时只校验凭据。释放发布句柄会立即撤回其 mDNS 记录并取消外网续租。
+
+如需自定义 H3 服务地址，可用 `H3Resolver::new(origin)` 创建匿名查询源，并使用 DHTTP 根 CA 验签。
+查询响应携带发布者的叶证书，该证书须能由内置根 CA 直接验证。
+直接使用时，先初始化 DHTTP，再注册系统 DNS 源以解析 H3 服务的引导域名。
+`DdnsPublisher` 支持手动发布和撤回，`Mdns` 支持手动管理监听绑定和网卡专属记录。
 
 | 方式 | 用途 |
 | --- | --- |
 | mDNS | 局域网中应答或发起 DDns 查询；`.dhttp.net` 在 mDNS 中映射为 `._dhttp.local` |
-| DoH | 通过 HTTP 发布、查询 DDns 记录 |
+| DNS over H3 | 通过 HTTP/3 发布、查询签名 DDns 记录 |
 | System DNS | 传统域名仍交给 `getaddrinfo` 解析 |
 
 > 目标位于局域网时，优先使用 mDNS 获得私网地址，传输时也将局域网优先，更加隐私、高效。
@@ -113,7 +128,7 @@ DHttp 域名可以通过 mDNS 和 DoH 查询；传统域名仍由 System DNS 解
 
 `alice.smith~` 可对应手机、电脑等多个端点，每个端点也可拥有数量不同的 E 记录。
 每条 E 记录描述一组 `EndpointAddr`，同一端点的记录由设备编号表征；
-图中的网络图标仅表示地址来源。`~` 的命名规则参阅 [DDns 协议文档](https://docs.dhttp.net/zh/docs/protocol/ddns)。
+通过 `H3Resolver::lookup_candidates` 或 `Mdns::lookup_candidates` 搭配 `ddns::candidates::EndpointLookup` 可按证书链分组选址。`alice.smith.dhttp.net:1` 指定序号 1。`~` 的命名规则参阅 [DDns 协议文档](https://docs.dhttp.net/zh/docs/protocol/ddns)。
 
 ## 快速开始
 
@@ -122,7 +137,7 @@ DHttp 域名可以通过 mDNS 和 DoH 查询；传统域名仍由 System DNS 解
 ```bash
 git clone https://github.com/genmeta/ddns.git
 cd ddns
-cargo run --example mdns_query --features mdns -- \
+cargo run --example mdns_query -- \
   --ip YOUR_LOCAL_IP \
   --device YOUR_NETWORK_INTERFACE \
   --host alice.smith.dhttp.net

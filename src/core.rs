@@ -1,7 +1,8 @@
-pub(crate) mod certificate;
-pub mod parser;
-pub mod signature;
-pub mod wire;
+//! DNS packet and endpoint record parsing.
 
-pub type MdnsEndpoint = parser::record::endpoint::EndpointAddr;
-pub type MdnsPacket = parser::packet::Packet;
+pub mod parser;
+
+/// Compatibility name for a DNS packet.
+pub type MdnsPacket = parser::Packet;
+/// Compatibility name for an E-record address and metadata.
+pub type MdnsEndpoint = parser::ERecord;

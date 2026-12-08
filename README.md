@@ -87,20 +87,37 @@ For convenience, `.dhttp.net` can be replaced with `~`. For example:
 
 ## DNS Resolution
 
-Applications select their resolver sources and register them with `qresolve::Resolver`.
-DHTTP owns interface watching and exposes live bindings through
-`DhttpNetwork::active_bindings()`. Pass their device names and IP addresses to
-`MdnsResolverSet::reconcile()` to create missing mDNS instances and shut down
-obsolete ones. The application schedules reconciliation and handles its returned
-per-binding errors; dyns does not start another interface watcher or initialize
-the DHTTP network.
+The `dyns` package exposes the Rust library as `ddns`, with mDNS and HTTP/3
+support built in. `Resolver` and `Publisher` use mDNS for `Scope::Internal`
+and HTTP/3 for `Scope::External`. `ddns::wire` provides DNS packets, E
+records, and signed lookup responses.
 
-DHttp domain names can be queried through mDNS and DoH, while conventional domain names continue to be resolved by System DNS. Applications can combine these methods based on the name and network environment:
+After `dhttp::init().await`, use `Resolver::new(scopes)` to register the
+selected sources with `qdns::NameService`. It always includes system DNS,
+with concurrent IPv4 and IPv6 queries when no family is specified. Internal
+resolution follows DHTTP's local bindings. Use `resolver.refresh().await`
+to rebind mDNS listeners and `resolver.shutdown().await` to close them.
+
+`Publisher::new(&endpoint, scopes)` requires a valid DHTTP name and a primary
+certificate (`ClientAndServer`). Internal publication uses the active mDNS
+resolver. External publication follows DHTTP's external addresses and renews
+the H3 lease. Loopback-only or empty scopes validate the credentials without
+starting network work. Dropping the publisher withdraws its mDNS records and
+cancels external renewal.
+
+For a custom H3 origin, `H3Resolver::new(origin)` creates an anonymous query
+source that verifies signed records against the DHTTP root CA. The publisher's
+leaf certificate must verify directly against that root. Initialize DHTTP and
+register a system DNS source for H3 bootstrap when using it directly.
+`DdnsPublisher` supports manual publication and withdrawal.
+`Mdns` supports manually managed bindings and interface-specific publications.
+
+DHttp domain names can be queried through mDNS and HTTP/3, while conventional domain names continue to be resolved by System DNS. Applications can combine these methods based on the name and network environment:
 
 | Method | Purpose |
 | --- | --- |
 | mDNS | Responds to or initiates DDns queries on a local network; `.dhttp.net` maps to `._dhttp.local` in mDNS |
-| DoH | Publishes and queries DDns records over HTTP |
+| DNS over H3 | Publishes and queries signed DDns records over HTTP/3 |
 | System DNS | Leaves conventional domain names to `getaddrinfo` |
 
 > When the target is on the local network, mDNS is preferred to obtain its private address, and transport also gives priority to the local network for greater privacy and efficiency.
@@ -111,7 +128,7 @@ DHttp domain names can be queried through mDNS and DoH, while conventional domai
 
 `alice.smith~` can correspond to multiple endpoints, such as a phone and a computer, and each endpoint can have a different number of E records.
 Each E record describes a group of `EndpointAddr` values, and records belonging to the same endpoint are identified by a device number.
-The network icons in the diagram indicate only the source of each address. See the [DDns protocol](https://docs.dhttp.net/en/docs/protocol/ddns) for the `~` naming rules.
+Use `H3Resolver::lookup_candidates` or `Mdns::lookup_candidates` with `ddns::candidates::EndpointLookup` to select certificate-chain groups. A suffix such as `alice.smith.dhttp.net:1` selects sequence 1. See the [DDns protocol](https://docs.dhttp.net/en/docs/protocol/ddns) for the `~` naming rules.
 
 ## Quick Start
 
@@ -120,7 +137,7 @@ After installing Rust and Git, clone the repository and run the mDNS example:
 ```bash
 git clone https://github.com/genmeta/ddns.git
 cd ddns
-cargo run --example mdns_query --features mdns -- \
+cargo run --example mdns_query -- \
   --ip YOUR_LOCAL_IP \
   --device YOUR_NETWORK_INTERFACE \
   --host alice.smith.dhttp.net
@@ -133,16 +150,3 @@ For other query, publication, and Rust API examples, see [Examples and command r
 ## Contributing
 
 Bug reports, protocol discussions, documentation improvements, and code contributions are welcome. Before changing the E record format or resolution protocol, please discuss its compatibility implications in [GitHub Issues](https://github.com/genmeta/ddns/issues) first.
-
-### Explicit resolver setup
-
-With the `h3`, `http` and `mdns` features enabled, call
-`install_resolvers(&[DnsScheme::Mdns, DnsScheme::H3])` with the application's
-selected sources. Repeated registration is idempotent, and H3/HTTP sources also
-install system DNS for their bootstrap origin. This never initializes DHTTP or
-starts an interface watcher.
-
-`MdnsResolverSet::maintain(period, snapshot)` reconciles once before returning,
-then polls the supplied snapshot callback. The caller provides its active
-bindings and scope policy. Abort the returned task or shut down the resolver set
-to stop maintenance. Snapshot failure preserves current instances for retry.
