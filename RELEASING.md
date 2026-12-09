@@ -1,8 +1,8 @@
-# Release preparation for v0.8.0
+# Releasing dyns v0.9.0
 
 | Package | Previous published version | Prepared version |
 | --- | --- | --- |
-| `dyns` | 0.7.2 | 0.8.0 |
+| `dyns` | 0.8.0 | 0.9.0 |
 
 ## Dependency order
 
@@ -27,7 +27,7 @@ upstream publication and lockfile refresh; merge and tag only that checked commi
 
 ## Publication
 
-Planned tag: `v0.8.0`. Release through the repository's GitHub Actions workflow.
+Planned tag: `v0.9.0`. Release through the repository's GitHub Actions workflow.
 Use an annotated tag with the changelog entry as its release notes. Actual
 publication and production deployment remain separate from this preparation PR.
 

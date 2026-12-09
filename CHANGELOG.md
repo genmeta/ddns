@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0] - 2026-12-10
+
+### Changed
+
+- Use the scoped resolver and binding lifecycle with DHTTP 0.8.0.
+- Route named H3 publication authorization through the DDNS origin.
+- Resolve DHTTP, qdns 0.9.1 and qtls 0.2.1 from crates.io.
+
 ## [0.8.0] - 2026-10-12
 
 ### Changed
