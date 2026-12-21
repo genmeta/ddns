@@ -1,0 +1,37 @@
+[package]
+name = "dmns"
+description = "Dual-stack multicast DNS for DHTTP endpoint discovery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+categories.workspace = true
+keywords = ["dhttp", "dns", "mdns"]
+
+[dependencies]
+ddns.workspace = true
+rand = "0.10"
+rustls-pki-types.workspace = true
+snafu.workspace = true
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { workspace = true, features = ["net", "sync"] }
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.190"
+
+[target.'cfg(all(unix, not(target_os = "espidf")))'.dependencies]
+nix = { version = "0.32", features = ["net", "socket", "uio"] }
+
+[target.'cfg(target_os = "espidf")'.dependencies]
+esp-idf-sys = { version = "0.39", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_IO"] }
+
+[dev-dependencies]
+clap.workspace = true
+netwatcher = "0.8"
+rcgen.workspace = true

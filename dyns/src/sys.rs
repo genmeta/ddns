@@ -35,7 +35,7 @@ impl Resolve for SystemDns {
         family: Option<Family>,
         _caller: Option<Arc<Endpoint>>,
     ) -> io::Result<HashMap<HostId, AddrResult>> {
-        let (host, port) = split_name_port(servname)?;
+        let (host, port) = split_by_colon(servname)?;
         let addresses = if let Ok(ip) = host.parse::<IpAddr>() {
             if family.is_some_and(|family| family != ip.family()) {
                 return Ok(HashMap::new());
@@ -57,7 +57,7 @@ impl Resolve for SystemDns {
     }
 }
 
-pub fn split_name_port(name: &str) -> io::Result<(&str, u16)> {
+pub fn split_by_colon(name: &str) -> io::Result<(&str, u16)> {
     let (host, port) = match name.rsplit_once(':') {
         Some((host, port)) if !host.contains(':') || host.ends_with(']') => (host, port),
         _ => (name, "443"),

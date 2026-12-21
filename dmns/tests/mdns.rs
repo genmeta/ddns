@@ -1,0 +1,305 @@
+use std::{
+    io::ErrorKind,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use ddns::{EndpointAddr, Family, HostId, Resolve};
+use dmns::{MdnsBindError, MulticastNameService};
+use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
+
+mod support;
+use support::owner;
+
+fn index(ip: IpAddr) -> u32 {
+    netwatcher::list_interfaces()
+        .unwrap()
+        .into_values()
+        .find(|interface| interface.ips.iter().any(|entry| entry.ip == ip))
+        .unwrap()
+        .index
+}
+
+#[test]
+fn binding_requires_a_runtime() {
+    assert!(matches!(
+        MulticastNameService::with(|_, _| None),
+        Err(MdnsBindError::NoRuntime)
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires permission to bind mDNS UDP sockets"]
+async fn no_members_and_invalid_members_do_not_send_queries() {
+    let mdns = MulticastNameService::with(|_, _| None).unwrap();
+    for ip in [
+        "0.0.0.0",
+        "::",
+        "224.0.0.251",
+        "ff02::fb",
+        "255.255.255.255",
+    ] {
+        assert_eq!(
+            mdns.rejoin(1, ip.parse().unwrap()).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    assert_eq!(
+        mdns.rejoin(0, Ipv4Addr::LOCALHOST.into())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        mdns.resolve("printer.local", None, None)
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotConnected
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires IPv4 and IPv6 multicast on loopback"]
+async fn shared_sockets_collect_both_families_and_leave_independently() {
+    let v4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let a = "127.0.0.1:8443".parse().unwrap();
+    let b = "[::1]:8444".parse().unwrap();
+    let name = "dual.dhttp.net";
+    let endpoint = owner(name, "7:test", vec![ClientAuth, ServerAuth]);
+    let mdns = MulticastNameService::with(move |host, ip| {
+        (host == name).then(|| (endpoint.clone(), if ip == v4 { a } else { b }))
+    })
+    .unwrap();
+    let id = HostId::new(true, 7u8.into());
+    mdns.rejoin(index(v4), v4).unwrap();
+    mdns.rejoin(index(v4), v4).unwrap();
+    mdns.rejoin(index(v6), v6).unwrap();
+    let hosts = mdns.resolve(name, None, None).await.unwrap();
+    assert_eq!(hosts[&id].len(), 2);
+    assert_eq!(hosts[&id][&Some(v4)].as_slice(), &[a]);
+    assert_eq!(hosts[&id][&Some(v6)].as_slice(), &[b]);
+
+    mdns.leave(index(v4), v4).unwrap();
+    mdns.leave(index(v4), v4).unwrap();
+    let hosts = mdns.resolve(name, None, None).await.unwrap();
+    assert_eq!(hosts[&id].len(), 1);
+    assert_eq!(hosts[&id][&Some(v6)].as_slice(), &[b]);
+
+    mdns.rejoin(index(v4), v4).unwrap();
+    mdns.leave(index(v4), "192.0.2.1".parse().unwrap()).unwrap();
+    mdns.leave(index(v6), v6).unwrap();
+    let hosts = mdns.resolve(name, None, None).await.unwrap();
+    assert_eq!(hosts[&id].len(), 1);
+    assert_eq!(hosts[&id][&Some(v4)].as_slice(), &[a]);
+}
+
+// A second applicable implementation makes the inferred type ambiguous if the service gains Publish.
+#[test]
+fn mdns_only_implements_resolve() {
+    trait Check<T> {
+        fn check() {}
+    }
+    impl<T: Resolve> Check<()> for T {}
+    impl<T: ddns::Publish> Check<u8> for T {}
+    <MulticastNameService as Check<_>>::check();
+}
+
+#[tokio::test]
+#[ignore = "requires permission to bind mDNS UDP sockets"]
+async fn callback_reflects_updates_and_withdrawal_on_loopback() {
+    let state = Arc::new(Mutex::new(None));
+    let records = state.clone();
+    let endpoint = owner("alice.dhttp.net", "7:test", vec![ClientAuth]);
+    let ip = Ipv4Addr::LOCALHOST.into();
+    let mdns = MulticastNameService::with(move |host, bound| {
+        if host != "alice.dhttp.net" || bound != ip {
+            return None;
+        }
+        records.lock().unwrap().map(|addr| (endpoint.clone(), addr))
+    })
+    .unwrap();
+    mdns.rejoin(index(ip), ip).unwrap();
+    let window = Duration::from_millis(100);
+    for port in [8443, 8444] {
+        let local = EndpointAddr::direct((Ipv4Addr::LOCALHOST, port).into());
+        *state.lock().unwrap() = Some(local);
+        let result = mdns.query("ALICE.DHTTP.NET.:7", window).await.unwrap();
+        assert_eq!(
+            result[&HostId::new(false, 7u8.into())][&Some(ip)].as_slice(),
+            &[local]
+        );
+    }
+    assert!(
+        mdns.query("alice.dhttp.net:8", window)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    *state.lock().unwrap() = None;
+    assert!(
+        mdns.query("alice.dhttp.net", window)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires permission to bind mDNS UDP sockets"]
+async fn same_name_collects_replies_from_multiple_hosts() {
+    let ip = Ipv4Addr::LOCALHOST;
+    let name = "shared.dhttp.net";
+    let responder = |sequence: u8, port| {
+        let address = EndpointAddr::direct((ip, port).into());
+        let endpoint = owner(
+            name,
+            &format!("{sequence}:test"),
+            vec![ClientAuth, ServerAuth],
+        );
+        let mdns = MulticastNameService::with(move |host, _| {
+            (host == name).then(|| (endpoint.clone(), address))
+        })
+        .unwrap();
+        mdns.rejoin(index(ip.into()), ip.into()).unwrap();
+        mdns
+    };
+    let first = responder(1, 8443);
+    let _second = responder(2, 8444);
+    let hosts = first.resolve(name, None, None).await.unwrap();
+    assert_eq!(hosts.len(), 2);
+    for (sequence, port) in [(1u8, 8443), (2, 8444)] {
+        let id = HostId::new(true, sequence.into());
+        assert_eq!(hosts[&id].len(), 1);
+        assert_eq!(
+            hosts[&id][&Some(ip.into())].as_slice(),
+            &[EndpointAddr::direct((ip, port).into())]
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires permission to bind mDNS UDP sockets"]
+async fn repeated_host_replies_keep_one_complete_address_list() {
+    let ip = Ipv4Addr::LOCALHOST;
+    let name = "repeated.dhttp.net";
+    let responder = |port| {
+        let address = EndpointAddr::direct((ip, port).into());
+        let endpoint = owner(name, "1:test", vec![ClientAuth, ServerAuth]);
+        let mdns = MulticastNameService::with(move |host, _| {
+            (host == name).then(|| (endpoint.clone(), address))
+        })
+        .unwrap();
+        mdns.rejoin(index(ip.into()), ip.into()).unwrap();
+        mdns
+    };
+    let first = responder(8443);
+    let _second = responder(8444);
+    let hosts = first.resolve(name, None, None).await.unwrap();
+    let addresses = &hosts[&HostId::new(true, 1u8.into())][&Some(ip.into())];
+    assert_eq!(addresses.len(), 1);
+    assert!(matches!(addresses[0].addr().port(), 8443 | 8444));
+}
+
+#[tokio::test]
+#[ignore = "requires permission to bind mDNS UDP sockets"]
+async fn rejects_explicit_family_identity_and_invalid_names_before_sending() {
+    let mdns = MulticastNameService::with(|_, _| None).unwrap();
+    for family in [Family::V4, Family::V6] {
+        assert_eq!(
+            mdns.resolve("printer.local", Some(family), None)
+                .await
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    let caller = owner("alice.dhttp.net", "1:test", vec![ClientAuth]);
+    assert_eq!(
+        mdns.resolve("printer.local", None, Some(caller))
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        mdns.resolve("example.com", None, None)
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires IPv6 multicast on loopback"]
+async fn ipv6_lookup_uses_the_interface_for_the_supplied_address() {
+    let ip = Ipv6Addr::LOCALHOST;
+    let expected = "[2001:db8::1]:9443".parse().unwrap();
+    let endpoint = owner("printer.local", "0:test", vec![ClientAuth, ServerAuth]);
+    let mdns = MulticastNameService::with(move |name, bound| {
+        (name == "printer.local" && bound == ip).then(|| (endpoint.clone(), expected))
+    })
+    .unwrap();
+    mdns.rejoin(index(ip.into()), ip.into()).unwrap();
+    let hosts = mdns.resolve("printer.local:443", None, None).await.unwrap();
+    let bindings = &hosts[&HostId::new(true, 0u8.into())];
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[&Some(ip.into())].as_slice(), &[expected]);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires ::1 and fe80::1 on lo0"]
+async fn rejoin_replaces_the_local_ip_and_ignores_a_delayed_leave() {
+    let old = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let new = "fe80::1".parse().unwrap();
+    let lo = index(old);
+    assert_eq!(lo, index(new));
+    let expected = "[::1]:8443".parse().unwrap();
+    let endpoint = owner("changed.local", "1:test", vec![ClientAuth, ServerAuth]);
+    let mdns = MulticastNameService::with(move |host, bound| {
+        (host == "changed.local" && bound == new).then(|| (endpoint.clone(), expected))
+    })
+    .unwrap();
+    mdns.rejoin(lo, old).unwrap();
+    mdns.rejoin(lo, new).unwrap();
+    mdns.leave(lo, old).unwrap();
+    let hosts = mdns.resolve("changed.local", None, None).await.unwrap();
+    let bindings = &hosts[&HostId::new(true, 1u8.into())];
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[&Some(new)].as_slice(), &[expected]);
+}
+
+#[tokio::test]
+#[ignore = "requires IPv4 multicast on loopback"]
+async fn concurrent_queries_send_once_and_collect_until_their_own_deadlines() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let endpoint = owner("reply.local", "3:test", vec![ClientAuth, ServerAuth]);
+    let mdns = MulticastNameService::with(move |name, bound| {
+        if name != "reply.local" && name != "silent.local" {
+            return None;
+        }
+        count.fetch_add(1, Ordering::Relaxed);
+        (name == "reply.local")
+            .then(|| (endpoint.clone(), EndpointAddr::direct((bound, 443).into())))
+    })
+    .unwrap();
+    mdns.rejoin(index(ip), ip).unwrap();
+    let window = Duration::from_millis(100);
+    let start = tokio::time::Instant::now();
+    let (first, second) = tokio::join!(
+        mdns.query("reply.local", window),
+        mdns.query("silent.local", window)
+    );
+    assert!(start.elapsed() >= window);
+    assert_eq!(first.unwrap().len(), 1);
+    assert!(second.unwrap().is_empty());
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    mdns.quit();
+}
