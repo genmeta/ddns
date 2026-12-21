@@ -2,6 +2,7 @@
 
 pub mod io;
 pub mod stamp;
+mod sys;
 pub mod util;
 
 use std::{collections::HashMap, io::Result, net::IpAddr, sync::Arc, time::Duration};
@@ -15,6 +16,7 @@ pub use qbase::{
 };
 use smallvec::SmallVec;
 pub use stamp::{Credential, Signer};
+pub use sys::SystemDns;
 pub use util::DhttpNameExt;
 
 /// Identifies one host under a service name by its certificate usage and sequence.
@@ -76,3 +78,8 @@ pub trait Publish: Send + Sync {
         owner: Arc<Endpoint>,
     ) -> impl Future<Output = Result<Duration>> + Send;
 }
+
+/// A name service that supports both resolution and publication.
+pub trait NameService: Resolve + Publish {}
+
+impl<T: Resolve + Publish> NameService for T {}
