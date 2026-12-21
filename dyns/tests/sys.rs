@@ -25,13 +25,14 @@ async fn localhost_resolves_to_one_unbound_host_in_the_requested_family() {
             .await
             .unwrap();
         assert_eq!(hosts.len(), 1);
-        let result = &hosts[&HostId::new(true, 0u8.into())];
-        assert_eq!(result.bound, None);
-        assert!(!result.is_empty());
-        for (index, addr) in result.iter().enumerate() {
+        let bindings = &hosts[&HostId::new(true, 0u8.into())];
+        assert_eq!(bindings.len(), 1);
+        let addresses = &bindings[&None];
+        assert!(!addresses.is_empty());
+        for (index, addr) in addresses.iter().enumerate() {
             assert!(addr.is_ipv4());
             assert_eq!(addr.port(), port);
-            assert!(!result[..index].contains(addr));
+            assert!(!addresses[..index].contains(addr));
         }
     }
 }
@@ -46,9 +47,9 @@ async fn literals_preserve_ports_and_bare_ipv6_uses_the_default_port() {
         ("[::1]:9443", "[::1]:9443"),
     ] {
         let hosts = SystemDns.resolve(name, None, None).await.unwrap();
-        let result = &hosts[&HostId::new(true, 0u8.into())];
+        let addresses = &hosts[&HostId::new(true, 0u8.into())][&None];
         assert_eq!(
-            result.as_slice(),
+            addresses.as_slice(),
             &[EndpointAddr::direct(expected.parse().unwrap())]
         );
     }
