@@ -1,0 +1,189 @@
+use std::{
+    collections::HashMap,
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
+    sync::Mutex,
+};
+
+use ddns::{
+    Family,
+    io::{Packet, be_packet},
+};
+use socket2::{Domain, Socket, Type};
+use tokio::{io::Interest, net::UdpSocket};
+
+#[cfg(target_os = "espidf")]
+#[path = "socket/espidf.rs"]
+mod sys;
+#[cfg(all(unix, not(target_os = "espidf")))]
+#[path = "socket/unix.rs"]
+mod sys;
+#[cfg(windows)]
+#[path = "socket/windows.rs"]
+mod sys;
+
+const PORT: u16 = 5353;
+const MULTICAST_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+const MULTICAST_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
+pub(super) const MAX_PACKET_LEN: usize = 9000;
+
+pub(super) struct MdnsSocket {
+    udp: UdpSocket,
+    pub(super) members: Mutex<HashMap<u32, IpAddr>>,
+    #[cfg(windows)]
+    recv_msg: sys::RecvMsg,
+}
+
+impl MdnsSocket {
+    pub(super) fn bind(family: Family) -> io::Result<Self> {
+        let bind = match family {
+            Family::V4 => SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT)),
+            Family::V6 => SocketAddr::from((Ipv6Addr::UNSPECIFIED, PORT)),
+        };
+        let socket = Socket::new(Domain::for_address(bind), Type::DGRAM, None)?;
+        socket.set_nonblocking(true)?;
+        socket.set_reuse_address(true)?;
+        #[cfg(not(any(windows, target_os = "espidf")))]
+        socket.set_reuse_port(true)?;
+        match family {
+            Family::V4 => {
+                #[cfg(target_os = "linux")]
+                socket.set_multicast_all_v4(false)?;
+                socket.set_multicast_loop_v4(true)?;
+            }
+            Family::V6 => {
+                socket.set_only_v6(true)?;
+                socket.set_multicast_loop_v6(true)?;
+            }
+        }
+        #[cfg(unix)]
+        sys::enable(&socket, family)?;
+        #[cfg(windows)]
+        let recv_msg = sys::enable(&socket, family)?;
+        socket.bind(&bind.into())?;
+        Ok(Self {
+            udp: UdpSocket::from_std(socket.into())?,
+            members: Mutex::new(HashMap::new()),
+            #[cfg(windows)]
+            recv_msg,
+        })
+    }
+
+    pub(super) fn join(&self, ifindex: u32, ip: IpAddr) -> io::Result<()> {
+        if ifindex == 0 || ip.is_unspecified() || ip.is_multicast() || ip == Ipv4Addr::BROADCAST {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "mDNS requires an interface index and a local unicast IP",
+            ));
+        }
+        let mut members = self.members.lock().unwrap();
+        #[cfg(target_os = "espidf")]
+        sys::prepare_join(&self.udp, &members, ifindex, ip)?;
+        // A link can disappear and return with the same index and address.
+        if let Some(&old) = members.get(&ifindex) {
+            self.leave(&mut members, ifindex, old)?;
+        }
+        self.membership(ifindex, ip, true)?;
+        members.insert(ifindex, ip);
+        Ok(())
+    }
+
+    pub(super) fn leave(
+        &self,
+        members: &mut HashMap<u32, IpAddr>,
+        ifindex: u32,
+        ip: IpAddr,
+    ) -> io::Result<()> {
+        if members.get(&ifindex) != Some(&ip) {
+            return Ok(());
+        }
+        // The kernel may have dropped the membership when the interface went away.
+        match self.membership(ifindex, ip, false) {
+            Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => {}
+            #[cfg(unix)]
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENODEV | libc::ENXIO)) => {}
+            other => other?,
+        }
+        members.remove(&ifindex);
+        Ok(())
+    }
+
+    fn membership(&self, ifindex: u32, ip: IpAddr, join: bool) -> io::Result<()> {
+        match ip {
+            IpAddr::V6(_) if join => self.udp.join_multicast_v6(&MULTICAST_V6, ifindex),
+            IpAddr::V6(_) => self.udp.leave_multicast_v6(&MULTICAST_V6, ifindex),
+            #[cfg(target_vendor = "apple")]
+            IpAddr::V4(_) => self.membership_v4(ifindex, join),
+            #[cfg(target_os = "espidf")]
+            IpAddr::V4(ip) => {
+                if join {
+                    self.udp.join_multicast_v4(MULTICAST_V4, ip)
+                } else {
+                    self.udp.leave_multicast_v4(MULTICAST_V4, ip)
+                }
+            }
+            #[cfg(not(any(target_vendor = "apple", target_os = "espidf")))]
+            IpAddr::V4(_) => {
+                let interface = socket2::InterfaceIndexOrAddress::Index(ifindex);
+                let socket = socket2::SockRef::from(&self.udp);
+                if join {
+                    socket.join_multicast_v4_n(&MULTICAST_V4, &interface)
+                } else {
+                    socket.leave_multicast_v4_n(&MULTICAST_V4, &interface)
+                }
+            }
+        }
+    }
+
+    pub(super) async fn receive(
+        &self,
+        buffer: &mut [u8],
+    ) -> io::Result<(u32, IpAddr, SocketAddr, Packet)> {
+        loop {
+            let received = self
+                .udp
+                .async_io(Interest::READABLE, || self.recv(buffer))
+                .await?;
+            let Some((size, ifindex, source)) = received else {
+                continue;
+            };
+            let Some(ip) = self.members.lock().unwrap().get(&ifindex).copied() else {
+                continue;
+            };
+            if let Ok(([], packet)) = be_packet(&buffer[..size], None) {
+                return Ok((ifindex, ip, source, packet));
+            }
+        }
+    }
+
+    pub(super) async fn send(&self, ifindex: u32, ip: IpAddr, packet: &[u8]) -> io::Result<()> {
+        let destination = match ip {
+            IpAddr::V4(_) => SocketAddr::from((MULTICAST_V4, PORT)),
+            IpAddr::V6(_) => SocketAddrV6::new(MULTICAST_V6, PORT, 0, ifindex).into(),
+        };
+        self.udp
+            .async_io(Interest::WRITABLE, || {
+                // Check again after waiting for readiness. Serialize any per-socket
+                // multicast options with the nonblocking send, never across await.
+                let members = self.members.lock().unwrap();
+                if members.get(&ifindex) != Some(&ip) {
+                    return Err(io::ErrorKind::AddrNotAvailable.into());
+                }
+                self.send_msg(ifindex, ip, destination, packet)
+            })
+            .await
+    }
+
+    pub(super) async fn multicast_query(&self, packet: &[u8]) -> io::Result<bool> {
+        let members = self.members.lock().unwrap().clone();
+        let mut result = Ok(false);
+        for (ifindex, ip) in members {
+            match self.send(ifindex, ip, packet).await {
+                Ok(()) => result = Ok(true),
+                Err(error) if !matches!(result, Ok(true)) => result = Err(error),
+                Err(_) => {}
+            }
+        }
+        result
+    }
+}

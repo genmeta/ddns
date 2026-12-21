@@ -13,11 +13,12 @@ fn question_preserves_unknown_type_and_unicast_bit() {
 }
 
 #[test]
-fn legacy_endpoint_question_types_keep_their_wire_codes() {
+fn only_type_266_is_an_endpoint_question() {
     for (code, qtype) in [
-        (267u16, QueryType::E6),
-        (268, QueryType::EE),
-        (269, QueryType::EE6),
+        (266u16, QueryType::E),
+        (267, QueryType::Unknown(267)),
+        (268, QueryType::Unknown(268)),
+        (269, QueryType::Unknown(269)),
     ] {
         let mut query = Packet::query("example.com", 1);
         query.questions[0].qtype = qtype;

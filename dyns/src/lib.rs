@@ -53,7 +53,7 @@ pub type AddrResult = HashMap<Option<IpAddr>, Addresses>;
 /// such as `:7` selects a certificate sequence. Each address carries its own port.
 pub trait Resolve: Send + Sync {
     /// A successful query may return no matching addresses. Multicast services
-    /// take their family from the bound IP and require both options to be `None`.
+    /// query all joined interfaces and require both options to be `None`.
     fn resolve(
         &self,
         servname: &str,

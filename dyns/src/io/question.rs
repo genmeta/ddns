@@ -62,12 +62,6 @@ pub enum QueryType {
     Srv,
     Any,
     E,
-    /// Legacy IPv6 endpoint query (267).
-    E6,
-    /// Legacy mediated IPv4 endpoint query (268).
-    EE,
-    /// Legacy mediated IPv6 endpoint query (269).
-    EE6,
     Unknown(u16),
 }
 
@@ -82,9 +76,6 @@ impl From<u16> for QueryType {
             33 => Self::Srv,
             255 => Self::Any,
             266 => Self::E,
-            267 => Self::E6,
-            268 => Self::EE,
-            269 => Self::EE6,
             _ => Self::Unknown(code),
         }
     }
@@ -101,9 +92,6 @@ impl From<QueryType> for u16 {
             QueryType::Srv => 33,
             QueryType::Any => 255,
             QueryType::E => 266,
-            QueryType::E6 => 267,
-            QueryType::EE => 268,
-            QueryType::EE6 => 269,
             QueryType::Unknown(code) => code,
         }
     }
