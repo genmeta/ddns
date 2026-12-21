@@ -2,6 +2,7 @@
 Cargo.lock
 *.log
 build
+design
 .DS_Store
 .vscode/
 /geoip

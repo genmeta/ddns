@@ -1,35 +1,30 @@
-# Releasing dyns v0.9.0
+# Releasing the DDNS workspace
 
-| Package | Previous published version | Prepared version |
-| --- | --- | --- |
-| `dyns` | 0.8.0 | 0.9.0 |
+The three packages share `workspace.package.version` in the root manifest. The
+`ddns` library retains its registry name `dyns`. Update the version requirement
+in `workspace.dependencies.ddns` with each breaking release.
 
-## Dependency order
+## Verification
 
-dquic → h3x → dhttp
+Run the following from the workspace root. Use a checkout without local patches
+to the published transport dependencies.
 
-Manifest versions use Cargo's compatible-version requirements, without `=`.
-They allow patch updates within the selected 0.x series. External Genmeta
-dependencies come from crates.io; no sibling checkout or Git patch is required.
-The dquic TLS backend is the published qrustls 0.23.45 package, used as `rustls`
-where the application exchanges TLS types with qtls.
+```sh
+cargo +nightly fmt --all -- --check
+cargo +nightly clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+cargo +nightly package --workspace
+```
 
-## Validation and lockfiles
-
-This PR is release preparation. Unpublished upstream versions can make CI fail;
-such failures do not confirm compilation, tests or package verification.
-For tracked lockfiles, run `cargo generate-lockfile` after upstream publication,
-review and commit the resulting registry lockfile before tagging.
-Run Cargo from a checkout outside directories containing ancestor path patches.
-Never commit a lockfile generated with local transport path overrides as the
-registry release lockfile. Re-run the normal CI checks and publish dry run after
-upstream publication and lockfile refresh; merge and tag only that checked commit.
+With local multicast, UDP and OpenSSL available, also run
+`cargo test --workspace -- --include-ignored --test-threads=1`. The H3 integration
+test creates its own CA, identities and OCSP staples.
 
 ## Publication
 
-Planned tag: `v0.9.0`. Release through the repository's GitHub Actions workflow.
-Use an annotated tag with the changelog entry as its release notes. Actual
-publication and production deployment remain separate from this preparation PR.
-
-The optional HTTP resolver uses standard rustls for reqwest ClientConfig;
-QUIC signing and authority types use qrustls. These are separate TLS backends.
+Use an annotated tag matching the shared version, for example `v0.10.0`.
+The [release workflow](.github/workflows/publish-crates.yml) verifies all
+packages and publishes `dyns` first, then `dmns` and `doh3`. It skips versions
+already present on crates.io so an interrupted release can resume. Ensure the
+publishing identity has permission for all three packages, including first
+publication of the backends. Pull requests and branch builds only verify packages.

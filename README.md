@@ -40,7 +40,7 @@ It also includes the port in the network address, so a private endpoint no longe
 Routing a datagram to the intermediary “agent” is equivalent to routing it to the private endpoint. As long as the datagram identifies the private endpoint as its final destination, the intermediary “agent” only needs to forward it there.
 
 ```rust
-// Core content of an E record:
+// Each address in an E record uses this qbase type.
 pub enum EndpointAddr {
     Direct {
         addr: SocketAddr,
@@ -87,50 +87,67 @@ For convenience, `.dhttp.net` can be replaced with `~`. For example:
 
 ## DNS Resolution
 
-The `dyns` package exposes the Rust library as `ddns`, with mDNS and HTTP/3
-support built in. `Resolver` and `Publisher` use mDNS for `Scope::Internal`
-and HTTP/3 for `Scope::External`. `ddns::wire` provides DNS packets, E
-records, and signed lookup responses.
+The workspace separates DNS records from the two network services.
 
-After `dhttp::init().await`, use `Resolver::new(scopes)` to register the
-selected sources with `qdns::NameService`. It always includes system DNS,
-with concurrent IPv4 and IPv6 queries when no family is specified. Internal
-resolution follows DHTTP's local bindings. Use `resolver.refresh().await`
-to rebind mDNS listeners and `resolver.shutdown().await` to close them.
+| Rust library | Cargo package | API |
+| --- | --- | --- |
+| `ddns` | `dyns` | `E`, `io::Packet`, `Resolve`, `Publish` and address selection |
+| `dmns` | `dmns` | `Mdns::with(ip, query)` resolves and answers local queries |
+| `doh3` | `doh3` | `Doh3::with_server(url)` resolves and publishes signed records over HTTP/3 |
 
-`Publisher::new(&endpoint, scopes)` requires a valid DHTTP name and a primary
-certificate (`ClientAndServer`). Internal publication uses the active mDNS
-resolver. External publication follows DHTTP's external addresses and renews
-the H3 lease. Loopback-only or empty scopes validate the credentials without
-starting network work. Dropping the publisher withdraws its mDNS records and
-cancels external renewal.
+In a Tokio runtime, supply a local IP and a map of names to E records for
+mDNS. For HTTP/3, [initialize dhttp](doh3/examples/support/network.rs) once
+and configure independent DNS resolution for the server.
 
-For a trusted H3 origin, `H3Resolver::new(origin)` creates an anonymous query
-source over authenticated DHTTP. The origin authorizes publishers for the names
-it serves. The resolver verifies each record signature using the publisher
-certificate in the response and selects answers for the requested name.
-Initialize DHTTP and register a system DNS source for H3 bootstrap when using
-it directly.
-`DdnsPublisher` supports manual publication and withdrawal.
-`Mdns` supports manually managed bindings and interface-specific publications.
+```rust
+use ddns::{Publish, Resolve};
+use dmns::Mdns;
+use doh3::Doh3;
 
-DHttp domain names can be queried through mDNS and HTTP/3, while conventional domain names continue to be resolved by System DNS. Applications can combine these methods based on the name and network environment:
+let servname = "alice.smith.dhttp.net";
+let mdns = Mdns::with(ip, move |name| records.get(name).cloned())?;
+let lan = mdns.resolve(servname, None, None).await?;
 
-| Method | Purpose |
-| --- | --- |
-| mDNS | Responds to or initiates DDns queries on a local network; `.dhttp.net` maps to `._dhttp.local` in mDNS |
-| DNS over H3 | Publishes and queries signed DDns records over HTTP/3 |
-| System DNS | Leaves conventional domain names to `getaddrinfo` |
+let doh3 = Doh3::with_server("https://ddns.genmeta.net")?;
+let anonymous = doh3.resolve(servname, None, None).await?;
+let named = doh3.resolve(servname, family, Some(caller.clone())).await?;
+let lease = doh3.publish(addrs, owner.clone()).await?;
+doh3.publish(Vec::new(), owner).await?;
+```
 
-> When the target is on the local network, mDNS is preferred to obtain its private address, and transport also gives priority to the local network for greater privacy and efficiency.
+`Resolve::resolve` returns `io::Result<HashMap<HostId, AddrResult>>`. Each `HostId`
+combines the certificate's primary flag and sequence. Each `AddrResult` dereferences
+to its `addresses` field, a `SmallVec<[EndpointAddr; 4]>` with the ports from the records.
+For mDNS, `bound` is `Some(ip)` with the local interface IP passed to `Mdns::with`.
+For DoH3, `bound` is `None`.
+A successful H3 lookup with no matching address returns an empty collection.
+A timeout returns `TimedOut`. Malformed responses and failed verification of
+every signature return `InvalidData`.
+
+`Mdns` requires `None` for both family and caller. It uses the bound IP's family
+and maps `alice.smith._dhttp.local` to `alice.smith.dhttp.net` before calling the
+application. A callback can return a current record or `None` to stay silent.
+Set the primary flag and certificate sequence on each record. The resolver
+collects replies from multiple hosts during the same 300 ms query window.
+For queries only, pass `|_| None`. Drop the instance to stop listening.
+
+`Doh3` stores only the HTTPS origin. dhttp handles encryption and connection
+reuse. The origin authorizes publisher names. The resolver derives each `HostId`
+from the leaf certificate used to verify the signature in `doh3::wire::MultiResponse`. `caller` and `owner`
+are shared `Arc<ddns::Endpoint>` values. A primary owner signs a complete
+snapshot on each publication. The application renews the lease or explicitly
+withdraws with an empty list. When a certificate changes under the same name,
+dhttp 0.8 may reuse a connection authenticated with the previous certificate.
 
 <p align="center">
   <img src="https://media.dhttp.net/img/ddns/ddns-e-record-en.jpg" width="720" alt="DDns resolves one name to E records and Endpoint Addresses for multiple endpoints">
 </p>
 
 `alice.smith~` can correspond to multiple endpoints, such as a phone and a computer, and each endpoint can have a different number of E records.
-Each E record describes a group of `EndpointAddr` values, and records belonging to the same endpoint are identified by a device number.
-Use `H3Resolver::lookup_candidates` or `Mdns::lookup_candidates` with `ddns::candidates::EndpointLookup` to select certificate-chain groups. A suffix such as `alice.smith.dhttp.net:1` selects sequence 1. See the [DDns protocol](https://docs.dhttp.net/en/docs/protocol/ddns) for the `~` naming rules.
+An `E` record groups `EndpointAddr` values under one primary flag, certificate sequence and optional three-value workload.
+The address count uses a QUIC `VarInt`. Counts of 64 or more require the updated format on both ends. The entire RDATA must fit in 65,535 bytes.
+Each E record contains one host's complete address list. If a `HostId` appears more than once, the resolver uses the last record with matching addresses.
+A query for `alice.smith.dhttp.net:1` selects sequence 1 and keeps primary and secondary hosts separate. See the [DDns protocol](https://docs.dhttp.net/en/docs/protocol/ddns) for the `~` naming rules.
 
 ## Quick Start
 
@@ -139,13 +156,12 @@ After installing Rust and Git, clone the repository and run the mDNS example:
 ```bash
 git clone https://github.com/genmeta/ddns.git
 cd ddns
-cargo run --example mdns_query -- \
+cargo run -p dmns --example mdns_query -- \
   --ip YOUR_LOCAL_IP \
-  --device YOUR_NETWORK_INTERFACE \
   --host alice.smith.dhttp.net
 ```
 
-Replace `YOUR_LOCAL_IP` and `YOUR_NETWORK_INTERFACE` with a local address and its network interface. The example binds to that interface, queries the specified host, and prints the discovered endpoints.
+Replace `YOUR_LOCAL_IP` with a local interface address. The example binds to that interface, queries the specified host, and prints the discovered endpoints.
 
 For other query, publication, and Rust API examples, see [Examples and command reference](examples/README.md).
 
