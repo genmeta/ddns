@@ -1,0 +1,126 @@
+use std::{
+    io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use bytes::Bytes;
+use ddns::{
+    DhttpNameExt, E, Endpoint, EndpointAddr, Publish, Signer,
+    io::{Class, Packet, RData, ResourceRecord},
+};
+use http_body_util::Full;
+
+use super::{Doh3, ext::EndpointExt, read_body_limited};
+
+const DNS_PACKET_LIMIT: usize = u16::MAX as usize;
+const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
+const STATUS_BODY_LIMIT: usize = 4096;
+
+#[derive(Debug, snafu::Snafu)]
+#[non_exhaustive]
+pub enum EncodeAuthorityError {
+    #[snafu(display("failed to encode DNS packet"))]
+    EncodePacket { source: io::Error },
+    #[snafu(display("publisher endpoint has no valid subject identifier"))]
+    InvalidSubjectId,
+    #[snafu(display("secondary authority cannot publish DNS endpoints"))]
+    SecondaryAuthority,
+}
+
+impl Publish for Doh3 {
+    async fn publish(
+        &self,
+        addrs: Vec<EndpointAddr>,
+        owner: Arc<Endpoint>,
+    ) -> io::Result<Duration> {
+        let empty = addrs.is_empty();
+        let request = self.publish_request(addrs, &owner)?;
+        tokio::time::timeout(PUBLISH_TIMEOUT, async {
+            let response = owner.send(request).await?;
+            let status = response.status();
+            if status != http::StatusCode::OK {
+                let body = read_body_limited(response.into_body(), STATUS_BODY_LIMIT).await?;
+                let message = String::from_utf8_lossy(&body);
+                return Err(io::Error::other(format!(
+                    "DDNS publish returned {status} {}",
+                    message.trim()
+                )));
+            }
+            publish_lease(response.headers(), empty)
+        })
+        .await
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+    }
+}
+
+impl Doh3 {
+    fn publish_request(
+        &self,
+        addrs: Vec<EndpointAddr>,
+        owner: &Arc<Endpoint>,
+    ) -> io::Result<http::Request<Full<Bytes>>> {
+        let name = owner.name();
+        if !name.is_dhttp_name() {
+            return Err(invalid_input("invalid DHTTP publisher name"));
+        }
+        let usage = owner.usage();
+        if !usage.client_auth || !usage.server_auth {
+            return Err(invalid_input(EncodeAuthorityError::SecondaryAuthority));
+        }
+        let (sequence, id) = owner.subject_id();
+        if id.is_empty() {
+            return Err(invalid_input(EncodeAuthorityError::InvalidSubjectId));
+        }
+        if addrs.iter().any(|addr| !addr.is_usable()) {
+            return Err(invalid_input("invalid DDNS endpoint address"));
+        }
+        let name = name.to_ascii_lowercase();
+        // A withdrawal signs the same record with an empty address list.
+        let data = RData::E(E::new(true, sequence, None, addrs));
+        let mut record = ResourceRecord::new(name.as_str(), Class::IN, 300, data);
+        let schemes = qtls::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes();
+        let scheme = owner
+            .signing_key()
+            .choose_scheme(&schemes)
+            .ok_or_else(|| invalid_input("unsupported publisher signing key"))?
+            .scheme();
+        let signer = Signer::new(owner.clone(), scheme);
+        record.credential = Some(signer.sign(&record).map_err(invalid_input)?);
+        let packet = Packet::answer_records(0, vec![record])
+            .to_bytes()
+            .map_err(|source| invalid_input(EncodeAuthorityError::EncodePacket { source }))?;
+        if packet.len() > DNS_PACKET_LIMIT {
+            return Err(invalid_input("DDNS publish packet exceeds 65535 bytes"));
+        }
+        let url = self.url("/api/v2/publish", &name);
+        http::Request::post(url.as_str())
+            .header(http::header::CONTENT_TYPE, "application/octet-stream")
+            .body(Full::new(Bytes::from(packet)))
+            .map_err(invalid_input)
+    }
+}
+
+fn invalid_input(error: impl Into<dhttp::BoxError>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, error)
+}
+
+fn publish_lease(headers: &http::HeaderMap, empty: bool) -> io::Result<Duration> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or missing DDNS lease");
+    let mut values = headers.get_all("dhttp-dns-lease-millis").iter();
+    let value = values
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(invalid)?;
+    if values.next().is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let millis = value.parse::<u64>().map_err(|_| invalid())?;
+    let lease = Duration::from_millis(millis);
+    if empty != lease.is_zero() || Instant::now().checked_add(lease).is_none() {
+        return Err(invalid());
+    }
+    Ok(lease)
+}
