@@ -16,7 +16,6 @@ name = "ddns"
 [dependencies]
 bitfield-struct = "0.13"
 bytes.workspace = true
-derive_more = { version = "2", features = ["deref"] }
 nom.workspace = true
 qbase.workspace = true
 qtls.workspace = true

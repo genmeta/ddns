@@ -52,10 +52,7 @@ impl Resolve for SystemDns {
         }
         Ok(HashMap::from([(
             HostId::new(true, 0u8.into()),
-            AddrResult {
-                addresses,
-                bound: None,
-            },
+            AddrResult::from([(None, addresses)]),
         )]))
     }
 }

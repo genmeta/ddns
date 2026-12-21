@@ -7,7 +7,6 @@ pub mod util;
 
 use std::{collections::HashMap, io::Result, net::IpAddr, sync::Arc, time::Duration};
 
-use derive_more::Deref;
 pub use io::{self as wire, E};
 pub use qbase::{
     endpoint::Endpoint,
@@ -46,17 +45,12 @@ impl HostId {
 /// Distinct endpoint addresses for a single host.
 pub type Addresses = SmallVec<[EndpointAddr; 4]>;
 
-/// A host's endpoint addresses and the local interface they apply to.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deref)]
-pub struct AddrResult {
-    #[deref]
-    pub addresses: Addresses,
-    /// The local IP bound by mDNS, or `None` for an unrestricted lookup.
-    pub bound: Option<IpAddr>,
-}
+/// A host's endpoint addresses grouped by local IP.
+/// mDNS uses `Some(ip)`. Unrestricted lookups use `None`.
+pub type AddrResult = HashMap<Option<IpAddr>, Addresses>;
 
-/// Resolve a service name to one address list per host. A DHTTP suffix such as
-/// `:7` selects a certificate sequence. Each address carries its own port.
+/// Resolve a service name to address lists by host and local IP. A DHTTP suffix
+/// such as `:7` selects a certificate sequence. Each address carries its own port.
 pub trait Resolve: Send + Sync {
     /// A successful query may return no matching addresses. Multicast services
     /// take their family from the bound IP and require both options to be `None`.
