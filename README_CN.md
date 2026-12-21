@@ -45,7 +45,7 @@ E 记录（Endpoint Address 记录）就是采用这个思路，为私网端点�
 只要数据报文写明最终目标地址是私网端点，中介“代理“只需简单地转发给目标地址即可。
 
 ```rust
-// E 记录核心内容：
+// E 记录中的每个地址都使用这个 qbase 类型。
 pub enum EndpointAddr {
     Direct {
         addr: SocketAddr,
@@ -97,38 +97,58 @@ E 记录提供候选地址，实际可达性仍由连接层验证；[DQuic](http
 
 ## DNS 解析
 
-Cargo 包名为 `dyns`，Rust 库名为 `ddns`，内置 mDNS 和 HTTP/3 支持。
-`Resolver` 和 `Publisher` 在 `Scope::Internal` 使用 mDNS，在 `Scope::External` 使用 HTTP/3。
-服务端和工具可直接使用 `ddns::wire` 编解码 DNS 包、E 记录和签名响应。
+工作区包含三个库。应用可以按需选择局域网和 HTTP/3 查询方式。
 
-调用 `dhttp::init().await` 后，使用 `Resolver::new(scopes)` 向 `qdns::NameService` 注册所选查询源。
-系统 DNS 始终启用，未指定地址族时并发查询 IPv4 和 IPv6。内网解析会跟随 DHTTP 的本地绑定变化。
-调用 `resolver.refresh().await` 可重建 mDNS 监听，调用 `resolver.shutdown().await` 可关闭监听。
+| Rust 库 | Cargo 包 | 对外能力 |
+| --- | --- | --- |
+| `ddns` | `dyns` | `E`、`io::Packet`、`Resolve`、`Publish` 和地址筛选 |
+| `dmns` | `dmns` | `Mdns::with(ip, query)` 负责局域网查询与应答 |
+| `doh3` | `doh3` | `Doh3::with_server(url)` 通过 HTTP/3 查询和发布签名记录 |
 
-`Publisher::new(&endpoint, scopes)` 要求端点具备合法的 DHTTP 名称和主证书（`ClientAndServer`）。
-内网发布使用当前活跃的 mDNS 解析器，外网发布跟随 DHTTP 的外网地址并续租 H3 记录。
-仅选择回环或传入空范围时只校验凭据。释放发布句柄会立即撤回其 mDNS 记录并取消外网续租。
+在 Tokio 运行时中，给 mDNS 传入本地 IP 和查询记录的闭包。
+使用 HTTP/3 时，应用需先[初始化 dhttp](doh3/examples/support/network.rs)，为服务器域名配置独立的引导解析。
 
-可用 `H3Resolver::new(origin)` 为受信任的 H3 服务创建匿名查询源。DHTTP 鉴别服务端身份，
-由服务端校验发布者与域名的绑定。解析器使用响应中的发布者证书验证记录签名，并筛选与查询名匹配的记录。
-直接使用时，先初始化 DHTTP，再注册系统 DNS 源以解析 H3 服务的引导域名。
-`DdnsPublisher` 支持手动发布和撤回，`Mdns` 支持手动管理监听绑定和网卡专属记录。
+```rust
+use ddns::{Publish, Resolve};
+use dmns::Mdns;
+use doh3::Doh3;
 
-| 方式 | 用途 |
-| --- | --- |
-| mDNS | 局域网中应答或发起 DDns 查询；`.dhttp.net` 在 mDNS 中映射为 `._dhttp.local` |
-| DNS over H3 | 通过 HTTP/3 发布、查询签名 DDns 记录 |
-| System DNS | 传统域名仍交给 `getaddrinfo` 解析 |
+let servname = "alice.smith.dhttp.net";
+let mdns = Mdns::with(ip, move |name| records.get(name).cloned())?;
+let lan = mdns.resolve(servname, None, None).await?;
 
-> 目标位于局域网时，优先使用 mDNS 获得私网地址，传输时也将局域网优先，更加隐私、高效。
+let doh3 = Doh3::with_server("https://ddns.genmeta.net")?;
+let anonymous = doh3.resolve(servname, None, None).await?;
+let named = doh3.resolve(servname, family, Some(caller.clone())).await?;
+let lease = doh3.publish(addrs, owner.clone()).await?;
+doh3.publish(Vec::new(), owner).await?;
+```
+
+`Resolve::resolve` 返回 `io::Result<HashMap<HostId, AddrResult>>`。主证书标记和证书序号共同组成 `HostId`。
+`AddrResult` 可解引用到 `addresses`，类型为 `SmallVec<[EndpointAddr; 4]>`，端口沿用 E 记录中的值。
+mDNS 的 `bound` 为 `Some(ip)`，其中 `ip` 是传给 `Mdns::with` 的本地网卡 IP。DoH3 的 `bound` 为 `None`。
+H3 查询成功但无匹配项时返回空集合，超时返回 `TimedOut`，
+报文损坏或全部签名验证失败返回 `InvalidData`。
+
+`Mdns` 的 `family` 与 `caller` 都必须传 `None`，地址族取自绑定 IP。
+收到 `alice.smith._dhttp.local` 时，闭包接收 `alice.smith.dhttp.net`，按当前状态返回一条 E 记录或 `None`。
+每条记录应设置主证书标记和序号。查询端会在同一个 300 毫秒窗口内收集多个主机的应答。
+仅查询时用 `|_| None`。释放实例即停止监听。
+
+`Doh3` 只保存 HTTPS 服务器源地址，dhttp 负责传输加解密和连接复用。
+服务端校验发布者对域名的权限，查询端使用 `doh3::wire::MultiResponse` 中的叶证书验签，并从该证书提取 `HostId`。
+`caller` 和 `owner` 均为 `Arc<ddns::Endpoint>`。持有主证书的 `owner` 每次签名发布完整地址列表，
+应用根据返回的租期续租，显式传空列表可撤回。同名换证后，dhttp 0.8 可能复用旧证书建立的连接。
 
 <p align="center">
   <img src="https://media.dhttp.net/img/ddns/ddns-e-record.jpg" width="720" alt="DDns 将一个名字解析为多个端点各自的 E 记录与 Endpoint Address">
 </p>
 
 `alice.smith~` 可对应手机、电脑等多个端点，每个端点也可拥有数量不同的 E 记录。
-每条 E 记录描述一组 `EndpointAddr`，同一端点的记录由设备编号表征；
-通过 `H3Resolver::lookup_candidates` 或 `Mdns::lookup_candidates` 搭配 `ddns::candidates::EndpointLookup` 可按证书链分组选址。`alice.smith.dhttp.net:1` 指定序号 1。`~` 的命名规则参阅 [DDns 协议文档](https://docs.dhttp.net/zh/docs/protocol/ddns)。
+每条 `E` 记录中的多个 `EndpointAddr` 共用主证书标记、证书序号和可选的三项负载。
+地址数量使用 QUIC `VarInt` 编码。达到 64 个地址时，收发双方都需要支持新格式。整条记录的 RDATA 最多为 65,535 字节。
+一条 E 记录包含一个主机的完整地址列表。同一 `HostId` 多次出现时，解析器采用最后一条有匹配地址的记录。
+查询 `alice.smith.dhttp.net:1` 时只选序号 1，主、副证书仍对应不同的主机。`~` 的命名规则参阅 [DDns 协议文档](https://docs.dhttp.net/zh/docs/protocol/ddns)。
 
 ## 快速开始
 
@@ -137,13 +157,12 @@ Cargo 包名为 `dyns`，Rust 库名为 `ddns`，内置 mDNS 和 HTTP/3 支持�
 ```bash
 git clone https://github.com/genmeta/ddns.git
 cd ddns
-cargo run --example mdns_query -- \
+cargo run -p dmns --example mdns_query -- \
   --ip YOUR_LOCAL_IP \
-  --device YOUR_NETWORK_INTERFACE \
   --host alice.smith.dhttp.net
 ```
 
-将 `YOUR_LOCAL_IP` 和 `YOUR_NETWORK_INTERFACE` 替换为本机地址及其网络接口。该示例会绑定该接口，查询指定主机，并打印发现的端点地址。
+将 `YOUR_LOCAL_IP` 替换为本机的网卡地址。该示例会绑定该接口，查询指定主机，并打印发现的端点地址。
 
 其他查询、发布和 Rust API 示例参阅 [示例与命令说明](examples/README.md)。
 
