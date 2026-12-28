@@ -1,4 +1,46 @@
-include!("../../src/socket.rs");
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/socket.rs"));
+
+#[cfg(all(unix, not(target_os = "espidf")))]
+#[tokio::test]
+async fn ipv6_receive_skips_truncated_and_malformed_datagrams() {
+    use tokio::time::{Duration, timeout};
+
+    // Use a private port so this exercises packet info without an IPv6 multicast route.
+    let ip = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let index = crate::support::index(ip);
+    let udp = UdpSocket::bind((ip, 0)).await.unwrap();
+    let addr = udp.local_addr().unwrap();
+    sys::enable(&socket2::SockRef::from(&udp), Family::V6).unwrap();
+    let socket = MdnsSocket {
+        udp,
+        members: Mutex::default(),
+    };
+    socket.join(index, ip).unwrap();
+
+    // The truncated prefix is itself a valid DNS packet.
+    let mut oversized = Packet::query("socket.local", 1).to_bytes().unwrap();
+    let mut buffer = vec![0; oversized.len()];
+    oversized.push(0);
+    let valid = Packet::query("socket.local", 2).to_bytes().unwrap();
+    for bytes in [&oversized[..], &[0], &valid] {
+        socket.send_msg(index, ip, addr, bytes).unwrap();
+    }
+    let (received, bound, source, packet) =
+        timeout(Duration::from_secs(1), socket.receive(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!((received, bound, source), (index, ip, addr));
+    assert_eq!(packet.id(), 2);
+
+    socket
+        .leave(&mut socket.members.lock().unwrap(), index, ip)
+        .unwrap();
+    assert_eq!(
+        socket.send(index, ip, &valid).await.unwrap_err().kind(),
+        io::ErrorKind::AddrNotAvailable
+    );
+}
 
 #[cfg(target_os = "macos")]
 #[tokio::test]

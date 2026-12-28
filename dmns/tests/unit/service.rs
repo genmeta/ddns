@@ -1,19 +1,14 @@
 use std::net::Ipv4Addr;
 
-include!("../../src/service.rs");
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/service.rs"));
 
 fn loopback() -> (u32, IpAddr) {
     let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    let interface = netwatcher::list_interfaces()
-        .unwrap()
-        .into_values()
-        .find(|interface| interface.ips.iter().any(|entry| entry.ip == ip))
-        .unwrap();
-    (interface.index, ip)
+    (crate::support::index(ip), ip)
 }
 
 #[tokio::test]
-#[ignore = "requires permission to bind mDNS UDP sockets"]
+#[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
 async fn quit_and_drop_release_both_sockets_even_without_traffic() {
     for explicit in [true, false] {
         let mdns = MulticastNameService::with(|_, _| None).unwrap();
@@ -35,7 +30,7 @@ async fn quit_and_drop_release_both_sockets_even_without_traffic() {
 }
 
 #[tokio::test]
-#[ignore = "requires permission to bind mDNS UDP sockets"]
+#[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
 async fn query_distinguishes_sequences_from_ports_before_sending() {
     let mdns = MulticastNameService::with(|_, _| None).unwrap();
     for name in ["printer.LOCAL.:65535", "alice.dhttp.net:65536"] {
@@ -63,7 +58,7 @@ async fn query_distinguishes_sequences_from_ports_before_sending() {
 }
 
 #[tokio::test]
-#[ignore = "requires IPv4 multicast on loopback"]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn query_ids_are_released_on_send_failure_cancellation_and_completion() {
     let mdns = MulticastNameService::with(|_, _| None).unwrap();
     let queries = &mdns.service.queries;
@@ -100,7 +95,7 @@ async fn query_ids_are_released_on_send_failure_cancellation_and_completion() {
 }
 
 #[tokio::test]
-#[ignore = "requires IPv4 multicast on loopback"]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn only_matching_replies_fill_the_active_query() {
     let (index, ip) = loopback();
     let mdns = MulticastNameService::with(|_, _| None).unwrap();
@@ -118,7 +113,8 @@ async fn only_matching_replies_fill_the_active_query() {
     let v6 = "[::1]:443".parse().unwrap();
     let send = |id, name: &str, seq: u8| {
         let record = E::new(true, seq.into(), None, [other, local, v6]);
-        Packet::answer_e_records(id, [(name, [record].as_slice())])
+        let v6_only = E::new(true, 5u8.into(), None, [v6]);
+        Packet::answer_e_records(id, [(name, [record, v6_only].as_slice())])
             .to_bytes()
             .unwrap()
     };
@@ -150,29 +146,39 @@ async fn only_matching_replies_fill_the_active_query() {
 }
 
 #[tokio::test]
-#[ignore = "requires IPv4 multicast on loopback"]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn deduplicates_questions_and_ignores_retired_query_types() {
     use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
     let (index, ip) = loopback();
-    let owner = crate::support::owner("alice.dhttp.net", "7:test", vec![ClientAuth, ServerAuth]);
+    let name = "dedup-alice.dhttp.net";
+    let owner = crate::support::owner(name, "7:test", vec![ClientAuth, ServerAuth]);
     let calls = Arc::new(Mutex::new(Vec::new()));
     let log = calls.clone();
     let mdns = MulticastNameService::with(move |host, bound| {
+        // Other tests can multicast on the same loopback interface.
+        if !host.starts_with("dedup-") {
+            return None;
+        }
         log.lock().unwrap().push((host.to_owned(), bound));
         Some((owner.clone(), EndpointAddr::direct((bound, 8443).into())))
     })
     .unwrap();
     mdns.join(index, ip).unwrap();
-    let mut packet = Packet::query("Alice._DHTTP.Local.", 42);
+    let mut packet = Packet::query(format!("Dedup-Alice{DHTTP_MDNS_SERVICE_DOMAIN}."), 42);
     packet.questions[0].qtype = QueryType::E;
     packet.questions.push(packet.questions[0].clone());
     for code in [16, 267, 268, 269] {
         packet.questions.push(ddns::io::Question {
-            name: format!("ignored{code}.local"),
+            name: format!("dedup-{code}.local"),
             qtype: QueryType::from(code),
             ..packet.questions[0].clone()
         });
     }
+    packet.questions.push(ddns::io::Question {
+        name: "dedup-ch.local".to_string(),
+        qclass: QueryClass::CH,
+        ..packet.questions[0].clone()
+    });
     mdns.service
         .sock4
         .send(index, ip, &packet.to_bytes().unwrap())
@@ -185,8 +191,5 @@ async fn deduplicates_questions_and_ignores_retired_query_types() {
     })
     .await
     .unwrap();
-    assert_eq!(
-        *calls.lock().unwrap(),
-        vec![("alice.dhttp.net".to_string(), ip)]
-    );
+    assert_eq!(*calls.lock().unwrap(), vec![(name.to_string(), ip)]);
 }
