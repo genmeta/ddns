@@ -16,11 +16,6 @@ pub(crate) fn owner(name: &str, ski: &str, usages: Vec<ExtendedKeyUsagePurpose>)
         ));
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
     let cert = params.self_signed(&key).unwrap();
-    Endpoint::new(
-        name,
-        vec![cert.der().clone()],
-        rustls_pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        b"test-ocsp".to_vec(),
-    )
-    .unwrap()
+    let key = rustls::crypto::ring::sign::any_supported_type(&key.into()).unwrap();
+    Endpoint::new(name, vec![cert.der().clone()], key, b"test-ocsp".to_vec())
 }

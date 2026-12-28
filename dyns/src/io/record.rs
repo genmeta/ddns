@@ -11,7 +11,8 @@ use nom::{
     error::{Error, ErrorKind},
     number::streaming::{be_u16, be_u32, be_u128},
 };
-use qtls::CertificateDer;
+use rustls::crypto::CryptoProvider;
+use rustls_pki_types::CertificateDer;
 
 use super::{
     name::{Name, be_labels, be_name, validated_name},
@@ -265,14 +266,15 @@ impl PacketWriter<'_> {
 }
 
 /// Decode one RR and retain any E credential, even when verification is skipped.
-/// With roots, each E record must carry a valid signature. Other types are unauthenticated.
+/// With `Some((roots, provider))`, each E record must carry a valid signature.
+/// Other types are unauthenticated.
 /// Signed records must round-trip without changing the signed bytes. Compression may change.
 /// Verification checks direct issuance by a supplied root and current client-auth usage.
 /// Publisher authorization for the name and signature age are separate policy checks.
 pub fn be_record<'a>(
     input: &'a [u8],
     origin: &'a [u8],
-    root_certs: Option<&[CertificateDer<'_>]>,
+    verification: Option<(&[CertificateDer<'_>], &CryptoProvider)>,
 ) -> IResult<&'a [u8], Option<ResourceRecord>> {
     let (remain, name) = be_name(input, origin)?;
     let (remain, wire_type) = be_u16(remain)?;
@@ -322,10 +324,12 @@ pub fn be_record<'a>(
         return Err(nom::Err::Error(Error::new(tail, ErrorKind::Eof)));
     }
     if typ == Type::E
-        && let Some(roots) = root_certs
+        && let Some((roots, provider)) = verification
     {
         let credential = record.credential.as_ref().ok_or_else(invalid)?;
-        credential.verify(&record, roots).map_err(|_| invalid())?;
+        credential
+            .verify(&record, roots, provider)
+            .map_err(|_| invalid())?;
     }
     Ok((remain, Some(record)))
 }

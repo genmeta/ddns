@@ -1,7 +1,7 @@
 [package]
 name = "dmns"
 description = "Dual-stack multicast DNS for DHTTP endpoint discovery"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ categories.workspace = true
 keywords = ["dhttp", "dns", "mdns"]
 
 [dependencies]
+dbasis.workspace = true
 ddns.workspace = true
 rand = "0.10"
 rustls-pki-types.workspace = true
@@ -35,3 +36,4 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Networ
 clap.workspace = true
 netwatcher = "0.8"
 rcgen.workspace = true
+rustls = { workspace = true, features = ["ring"] }

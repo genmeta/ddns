@@ -4,7 +4,7 @@ use std::{
     os::fd::AsRawFd,
 };
 
-use ddns::Family;
+use dbasis::Family;
 use nix::sys::socket::{
     ControlMessage, ControlMessageOwned, MsgFlags, SockaddrStorage, recvmsg, sendmsg, setsockopt,
     sockopt,

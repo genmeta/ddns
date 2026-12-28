@@ -7,12 +7,8 @@ pub mod util;
 
 use std::{collections::HashMap, io::Result, net::IpAddr, sync::Arc, time::Duration};
 
+pub use dbasis::{Endpoint, EndpointAddr, Family, VarInt};
 pub use io::{self as wire, E};
-pub use qbase::{
-    endpoint::Endpoint,
-    net::{Family, addr::EndpointAddr},
-    varint::VarInt,
-};
 use smallvec::SmallVec;
 pub use stamp::{Credential, Signer};
 pub use sys::SystemDns;

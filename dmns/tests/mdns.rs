@@ -41,14 +41,12 @@ async fn no_members_and_invalid_members_do_not_send_queries() {
         "255.255.255.255",
     ] {
         assert_eq!(
-            mdns.rejoin(1, ip.parse().unwrap()).unwrap_err().kind(),
+            mdns.join(1, ip.parse().unwrap()).unwrap_err().kind(),
             ErrorKind::InvalidInput
         );
     }
     assert_eq!(
-        mdns.rejoin(0, Ipv4Addr::LOCALHOST.into())
-            .unwrap_err()
-            .kind(),
+        mdns.join(0, Ipv4Addr::LOCALHOST.into()).unwrap_err().kind(),
         ErrorKind::InvalidInput
     );
     assert_eq!(
@@ -74,9 +72,9 @@ async fn shared_sockets_collect_both_families_and_leave_independently() {
     })
     .unwrap();
     let id = HostId::new(true, 7u8.into());
-    mdns.rejoin(index(v4), v4).unwrap();
-    mdns.rejoin(index(v4), v4).unwrap();
-    mdns.rejoin(index(v6), v6).unwrap();
+    mdns.join(index(v4), v4).unwrap();
+    mdns.join(index(v4), v4).unwrap();
+    mdns.join(index(v6), v6).unwrap();
     let hosts = mdns.resolve(name, None, None).await.unwrap();
     assert_eq!(hosts[&id].len(), 2);
     assert_eq!(hosts[&id][&Some(v4)].as_slice(), &[a]);
@@ -88,7 +86,7 @@ async fn shared_sockets_collect_both_families_and_leave_independently() {
     assert_eq!(hosts[&id].len(), 1);
     assert_eq!(hosts[&id][&Some(v6)].as_slice(), &[b]);
 
-    mdns.rejoin(index(v4), v4).unwrap();
+    mdns.join(index(v4), v4).unwrap();
     mdns.leave(index(v4), "192.0.2.1".parse().unwrap()).unwrap();
     mdns.leave(index(v6), v6).unwrap();
     let hosts = mdns.resolve(name, None, None).await.unwrap();
@@ -121,7 +119,7 @@ async fn callback_reflects_updates_and_withdrawal_on_loopback() {
         records.lock().unwrap().map(|addr| (endpoint.clone(), addr))
     })
     .unwrap();
-    mdns.rejoin(index(ip), ip).unwrap();
+    mdns.join(index(ip), ip).unwrap();
     let window = Duration::from_millis(100);
     for port in [8443, 8444] {
         let local = EndpointAddr::direct((Ipv4Addr::LOCALHOST, port).into());
@@ -163,7 +161,7 @@ async fn same_name_collects_replies_from_multiple_hosts() {
             (host == name).then(|| (endpoint.clone(), address))
         })
         .unwrap();
-        mdns.rejoin(index(ip.into()), ip.into()).unwrap();
+        mdns.join(index(ip.into()), ip.into()).unwrap();
         mdns
     };
     let first = responder(1, 8443);
@@ -192,7 +190,7 @@ async fn repeated_host_replies_keep_one_complete_address_list() {
             (host == name).then(|| (endpoint.clone(), address))
         })
         .unwrap();
-        mdns.rejoin(index(ip.into()), ip.into()).unwrap();
+        mdns.join(index(ip.into()), ip.into()).unwrap();
         mdns
     };
     let first = responder(8443);
@@ -243,7 +241,7 @@ async fn ipv6_lookup_uses_the_interface_for_the_supplied_address() {
         (name == "printer.local" && bound == ip).then(|| (endpoint.clone(), expected))
     })
     .unwrap();
-    mdns.rejoin(index(ip.into()), ip.into()).unwrap();
+    mdns.join(index(ip.into()), ip.into()).unwrap();
     let hosts = mdns.resolve("printer.local:443", None, None).await.unwrap();
     let bindings = &hosts[&HostId::new(true, 0u8.into())];
     assert_eq!(bindings.len(), 1);
@@ -264,8 +262,8 @@ async fn rejoin_replaces_the_local_ip_and_ignores_a_delayed_leave() {
         (host == "changed.local" && bound == new).then(|| (endpoint.clone(), expected))
     })
     .unwrap();
-    mdns.rejoin(lo, old).unwrap();
-    mdns.rejoin(lo, new).unwrap();
+    mdns.join(lo, old).unwrap();
+    mdns.join(lo, new).unwrap();
     mdns.leave(lo, old).unwrap();
     let hosts = mdns.resolve("changed.local", None, None).await.unwrap();
     let bindings = &hosts[&HostId::new(true, 1u8.into())];
@@ -290,7 +288,7 @@ async fn concurrent_queries_send_once_and_collect_until_their_own_deadlines() {
             .then(|| (endpoint.clone(), EndpointAddr::direct((bound, 443).into())))
     })
     .unwrap();
-    mdns.rejoin(index(ip), ip).unwrap();
+    mdns.join(index(ip), ip).unwrap();
     let window = Duration::from_millis(100);
     let start = tokio::time::Instant::now();
     let (first, second) = tokio::join!(

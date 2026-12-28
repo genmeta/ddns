@@ -1,17 +1,15 @@
 use std::{collections::HashSet, fmt, io};
 
 use bytes::BufMut;
+use dbasis::{
+    AddrFamily,
+    net::addr::{Kind, WriteEndpointAddr, be_endpoint_addr},
+    varint::{WriteVarInt, be_varint},
+};
 use nom::{
     IResult,
     error::{Error, ErrorKind},
     number::streaming::{be_f32, be_u8},
-};
-use qbase::{
-    net::{
-        AddrFamily,
-        addr::{Kind, WriteEndpointAddr, be_endpoint_addr},
-    },
-    varint::{WriteVarInt, be_varint},
 };
 
 use super::FLAG_SIGNATURE;
@@ -144,7 +142,7 @@ pub fn be_e(input: &[u8]) -> IResult<&[u8], E> {
     }
     let mut input = tail;
     let mut addresses = Vec::new();
-    for _ in 0..count.into_u64() {
+    for _ in 0..count.inner() {
         let (tail, descriptor) = be_u8(input)?;
         if signed && descriptor & !0b11 != 0 {
             return Err(nom::Err::Error(Error::new(input, ErrorKind::Verify)));

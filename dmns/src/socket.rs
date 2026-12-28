@@ -5,10 +5,8 @@ use std::{
     sync::Mutex,
 };
 
-use ddns::{
-    Family,
-    io::{Packet, be_packet},
-};
+use dbasis::Family;
+use ddns::io::{Packet, be_packet};
 use socket2::{Domain, Socket, Type};
 use tokio::{io::Interest, net::UdpSocket};
 
