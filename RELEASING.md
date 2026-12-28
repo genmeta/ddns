@@ -1,30 +1,64 @@
-# Releasing the DDNS workspace
+# Releasing DDNS packages
 
-The three packages share `workspace.package.version` in the root manifest. The
-`ddns` library retains its registry name `dyns`. Update the version requirement
-in `workspace.dependencies.ddns` with each breaking release.
+Push one annotated Git tag in the form `vX.Y.Z.N` to start the
+[release workflow](.github/workflows/publish-crates.yml). By convention,
+`X.Y.Z` follows `dyns` and `N` counts releases under that version, starting
+at zero. Only the Git tag has four components. Each crate keeps its own
+three-component version in its `Cargo.toml`.
 
-## Verification
+| Git tag | dyns | dmns | doh3 | New versions to publish |
+| --- | --- | --- | --- | --- |
+| `v0.10.0.0` | 0.10.0 | 0.1.0 | disabled | dyns, dmns |
+| `v0.10.0.1` | 0.10.0 | 0.1.0 | 0.1.0 | doh3 |
+| `v0.10.0.2` | 0.10.0 | 0.1.0 | 0.1.1 | doh3 |
 
-Run the following from the workspace root. Use a checkout without local patches
-to the published transport dependencies.
+## Select and publish versions
+
+1. Update the changed packages' versions and their entries in `CHANGELOG.md`.
+   Leave unchanged packages at their existing versions. `doh3` has
+   `publish = false` until its migration is complete. Remove that setting
+   when it is ready for its first release.
+2. Push the release commit. To preview it, select the branch under
+   [Actions → Publish crates.io → Run workflow](https://github.com/genmeta/ddns/actions/workflows/publish-crates.yml)
+   or run `gh workflow run publish-crates.yml --ref main`. The preview checks
+   pending versions without uploading them.
+3. Tag the verified commit and push the tag. For example, for the first
+   release with `dyns` 0.10.0, run the following commands.
 
 ```sh
-cargo +nightly fmt --all -- --check
-cargo +nightly clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --all-targets
-cargo +nightly package --workspace
+git tag -a v0.10.0.0 -m "Release dyns 0.10.0 and dmns 0.1.0"
+git push origin v0.10.0.0
 ```
 
-With local multicast, UDP and OpenSSL available, also run
-`cargo test --workspace -- --include-ignored --test-threads=1`. The H3 integration
-test creates its own CA, identities and OCSP staples.
+The workflow reads Cargo metadata at the tagged commit and checks each
+enabled package's exact version on crates.io. It skips existing versions,
+stops on registry errors and verifies all pending packages before uploading
+any. It publishes `dyns` before `dmns` and `doh3`. If everything is already
+published, the run finishes without requesting credentials. A rerun skips
+any versions already uploaded.
 
-## Publication
+## Credentials
 
-Use an annotated tag matching the shared version, for example `v0.10.0`.
-The [release workflow](.github/workflows/publish-crates.yml) verifies all
-packages and publishes `dyns` first, then `dmns` and `doh3`. It skips versions
-already present on crates.io so an interrupted release can resume. Ensure the
-publishing identity has permission for all three packages, including first
-publication of the backends. Pull requests and branch builds only verify packages.
+For a crate's first publication, configure the repository secret
+`CARGO_REGISTRY_TOKEN` with permission to create that crate. The workflow
+stops before uploading any package if this token is required and missing.
+The first release in the table needs this token for `dmns`.
+
+For existing crates, configure [Trusted Publishing](https://forge.rust-lang.org/infra/docs/trusted-publishing.html)
+on crates.io for `genmeta/ddns` and `publish-crates.yml`. Do this for each new
+crate after its first publication.
+
+## Local checks
+
+Pull requests and pushes to `main` check all enabled packages. From a clean
+checkout with the default crates.io registry, run the current checks locally.
+
+```sh
+cargo +nightly fmt -p dyns -p dmns -- --check
+cargo +nightly clippy -p dyns -p dmns --all-targets -- -D warnings
+cargo +nightly test -p dyns -p dmns --all-targets
+cargo +nightly package -p dyns -p dmns
+```
+
+With local UDP multicast available, also run
+`cargo test -p dmns --test mdns --test internal -- --ignored --test-threads=1`.

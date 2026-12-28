@@ -4,110 +4,121 @@ on:
   pull_request:
   workflow_dispatch:
   push:
-    branches:
-      - main
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+# Serialize tag runs so each checks the registry after the preceding release.
+concurrency: ${{ github.ref_type == 'tag' && 'publish-crates-io' || github.run_id }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-
+    outputs:
+      packages: ${{ steps.plan.outputs.packages }}
+      first: ${{ steps.plan.outputs.first }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Validate release tag version
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-        run: |
-          python3 - "$GITHUB_REF_NAME" <<'PY'
-          import sys
-          import tomllib
-          from pathlib import Path
-
-          manifest = tomllib.loads(Path("Cargo.toml").read_text())
-          package = manifest.get("package", manifest.get("workspace", {}).get("package", {}))
-          expected = f"v{package['version']}"
-          if sys.argv[1] != expected:
-              raise SystemExit(f"release tag {sys.argv[1]} must match {expected}")
-          PY
-
-      - name: Install Rust nightly toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           toolchain: nightly
           components: rustfmt, clippy
 
-      - name: Check formatting
-        run: cargo +nightly fmt --all -- --check
+      - name: Select packages by manifest version
+        id: plan
+        shell: bash
+        run: |
+          status() {
+            curl --silent --show-error --retry 3 --max-time 30 --output /dev/null \
+              --write-out '%{http_code}' --user-agent 'genmeta ddns publish workflow' \
+              "https://crates.io/api/v1/crates/$1"
+          }
 
-      - name: Run clippy
-        run: cargo +nightly clippy --workspace --all-targets -- -D warnings
+          metadata="$(cargo +nightly metadata --no-deps --format-version 1)"
+          packages=()
+          first=()
+          for name in dyns dmns doh3; do
+            version="$(jq -er --arg name "$name" '
+              .packages[] | select(.name == $name) |
+              if .publish == null or (.publish | index("crates-io")) then .version else "skip" end
+            ' <<< "$metadata")"
+            if [[ "$version" == skip ]]; then
+              echo "Skipping $name (publication disabled)"
+              continue
+            fi
 
-      - name: Test workspace
-        run: cargo +nightly test --workspace --all-targets
+            # Normal CI checks every enabled package. Tags and manual previews check new versions.
+            if [[ "$GITHUB_REF_TYPE" == tag || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              code="$(status "$name/$version")"
+              case "$code" in
+                200) echo "Skipping $name $version (already published)"; continue ;;
+                404) ;;
+                *) echo "::error::Unexpected crates.io status $code for $name $version"; exit 1 ;;
+              esac
+              code="$(status "$name")"
+              case "$code" in
+                200) ;;
+                404) first+=("$name") ;;
+                *) echo "::error::Unexpected crates.io status $code for $name"; exit 1 ;;
+              esac
+            fi
+            echo "Selected $name $version"
+            packages+=("$name")
+          done
+          echo "packages=${packages[*]}" >> "$GITHUB_OUTPUT"
+          echo "first=${first[*]}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify workspace packages
-        run: cargo +nightly package --workspace
-
-      - name: Authenticate to crates.io
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-        uses: rust-lang/crates-io-auth-action@v1
-        id: auth
-
-      - name: Publish workspace in dependency order
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+      - name: Verify selected packages
+        if: steps.plan.outputs.packages != ''
         shell: bash
         env:
+          PACKAGES: ${{ steps.plan.outputs.packages }}
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          args=()
+          for name in "${packages[@]}"; do args+=(-p "$name"); done
+          cargo +nightly fmt "${args[@]}" -- --check
+          cargo +nightly clippy "${args[@]}" --all-targets -- -D warnings
+          cargo +nightly test "${args[@]}" --all-targets
+          cargo +nightly package "${args[@]}"
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.verify.outputs.packages != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: nightly
+      - uses: rust-lang/crates-io-auth-action@v1
+        if: needs.verify.outputs.packages != needs.verify.outputs.first
+        id: auth
+      - name: Publish in dependency order
+        shell: bash
+        env:
+          PACKAGES: ${{ needs.verify.outputs.packages }}
+          FIRST: ${{ needs.verify.outputs.first }}
+          FIRST_PUBLISH_TOKEN: ${{ needs.verify.outputs.first != '' && secrets.CARGO_REGISTRY_TOKEN || '' }}
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          for package in dyns dmns doh3; do
-            status="$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' \
-              --user-agent 'genmeta ddns publish workflow' \
-              "https://crates.io/api/v1/crates/$package/$version")"
-            case "$status" in
-              200) echo "Skipping $package $version (already published)" ;;
-              404) cargo +nightly publish -p "$package" ;;
-              *) echo "::error::Unexpected crates.io status $status for $package $version"; exit 1 ;;
-            esac
+          if [[ -n "$FIRST" && -z "$FIRST_PUBLISH_TOKEN" ]]; then
+            echo "::error::First publication of $FIRST requires the CARGO_REGISTRY_TOKEN secret"
+            exit 1
+          fi
+          read -ra packages <<< "$PACKAGES"
+          for name in "${packages[@]}"; do
+            if [[ " $FIRST " == *" $name "* ]]; then
+              CARGO_REGISTRY_TOKEN="$FIRST_PUBLISH_TOKEN" cargo +nightly publish -p "$name"
+            else
+              cargo +nightly publish -p "$name"
+            fi
           done
-
-      - name: Create GitHub Release
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag_ref="refs/tags/$GITHUB_REF_NAME"
-          git fetch --force origin "$tag_ref:$tag_ref"
-          target_commit="$(git rev-parse "$tag_ref^{commit}")"
-          notes_file="$RUNNER_TEMP/release-notes.md"
-          git for-each-ref "$tag_ref" --format='%(contents)' > "$notes_file"
-          if [ ! -s "$notes_file" ]; then
-            git log -1 --format=%B "$target_commit" > "$notes_file"
-          fi
-
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "github release $GITHUB_REF_NAME already exists"
-            exit 0
-          fi
-
-          release_args=()
-          version="${GITHUB_REF_NAME#v}"
-          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-.+ ]]; then
-            release_args+=(--prerelease --latest=false)
-          fi
-
-          gh release create "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --title "$GITHUB_REF_NAME" \
-            --notes-file "$notes_file" \
-            "${release_args[@]}"

@@ -26,7 +26,7 @@ jobs:
       - name: Run tests
         # Limit test parallelism to 1 thread to avoid resource contention
         # GitHub runners have limited cores (ubuntu/windows=2, macos=3)
-        run: cargo test --workspace --verbose -- --test-threads=1
+        run: cargo test --verbose -- --test-threads=1
 
   format:
     if: ${{ !endsWith(github.head_ref, '-dhttp-identity') && !endsWith(github.ref_name, '-dhttp-identity') }}
@@ -78,4 +78,4 @@ jobs:
         with:
           toolchain: 1.89.0
       - name: Build with msrv
-        run: cargo build --workspace --release
+        run: cargo build --release

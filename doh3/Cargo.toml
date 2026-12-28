@@ -1,7 +1,8 @@
 [package]
 name = "doh3"
 description = "Signed DDNS lookup and publication over HTTP/3"
-version.workspace = true
+version = "0.1.0"
+publish = false # Pending migration to dbasis.
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
