@@ -10,16 +10,7 @@ use dmns::{MdnsBindError, MulticastNameService};
 use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
 
 mod support;
-use support::owner;
-
-fn index(ip: IpAddr) -> u32 {
-    netwatcher::list_interfaces()
-        .unwrap()
-        .into_values()
-        .find(|interface| interface.ips.iter().any(|entry| entry.ip == ip))
-        .unwrap()
-        .index
-}
+use support::{index, owner};
 
 #[test]
 fn binding_requires_a_runtime() {
@@ -30,7 +21,7 @@ fn binding_requires_a_runtime() {
 }
 
 #[tokio::test]
-#[ignore = "requires permission to bind mDNS UDP sockets"]
+#[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
 async fn no_members_and_invalid_members_do_not_send_queries() {
     let mdns = MulticastNameService::with(|_, _| None).unwrap();
     for ip in [
@@ -51,6 +42,29 @@ async fn no_members_and_invalid_members_do_not_send_queries() {
     );
     assert_eq!(
         mdns.resolve("printer.local", None, None)
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotConnected
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
+async fn only_a_matching_leave_removes_the_refreshed_membership() {
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let lo = index(ip);
+    let mdns = MulticastNameService::with(|_, _| None).unwrap();
+    mdns.join(lo, ip).unwrap();
+    mdns.join(lo, ip).unwrap();
+    mdns.leave(lo, "192.0.2.1".parse().unwrap()).unwrap();
+    mdns.leave(lo, Ipv6Addr::LOCALHOST.into()).unwrap();
+    mdns.query("refresh.local", Duration::ZERO).await.unwrap();
+
+    mdns.leave(lo, ip).unwrap();
+    mdns.leave(lo, ip).unwrap();
+    assert_eq!(
+        mdns.query("refresh.local", Duration::ZERO)
             .await
             .unwrap_err()
             .kind(),
@@ -106,7 +120,7 @@ fn mdns_only_implements_resolve() {
 }
 
 #[tokio::test]
-#[ignore = "requires permission to bind mDNS UDP sockets"]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn callback_reflects_updates_and_withdrawal_on_loopback() {
     let state = Arc::new(Mutex::new(None));
     let records = state.clone();
@@ -146,7 +160,7 @@ async fn callback_reflects_updates_and_withdrawal_on_loopback() {
 }
 
 #[tokio::test]
-#[ignore = "requires permission to bind mDNS UDP sockets"]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn same_name_collects_replies_from_multiple_hosts() {
     let ip = Ipv4Addr::LOCALHOST;
     let name = "shared.dhttp.net";
@@ -179,7 +193,7 @@ async fn same_name_collects_replies_from_multiple_hosts() {
 }
 
 #[tokio::test]
-#[ignore = "requires permission to bind mDNS UDP sockets"]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn repeated_host_replies_keep_one_complete_address_list() {
     let ip = Ipv4Addr::LOCALHOST;
     let name = "repeated.dhttp.net";
@@ -202,7 +216,7 @@ async fn repeated_host_replies_keep_one_complete_address_list() {
 }
 
 #[tokio::test]
-#[ignore = "requires permission to bind mDNS UDP sockets"]
+#[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
 async fn rejects_explicit_family_identity_and_invalid_names_before_sending() {
     let mdns = MulticastNameService::with(|_, _| None).unwrap();
     for family in [Family::V4, Family::V6] {
@@ -272,7 +286,7 @@ async fn rejoin_replaces_the_local_ip_and_ignores_a_delayed_leave() {
 }
 
 #[tokio::test]
-#[ignore = "requires IPv4 multicast on loopback"]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn concurrent_queries_send_once_and_collect_until_their_own_deadlines() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));

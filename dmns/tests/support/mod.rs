@@ -1,7 +1,16 @@
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 
 use ddns::Endpoint;
 use rcgen::ExtendedKeyUsagePurpose;
+
+pub(crate) fn index(ip: IpAddr) -> u32 {
+    netwatcher::list_interfaces()
+        .unwrap()
+        .into_values()
+        .find(|interface| interface.ips.iter().any(|entry| entry.ip == ip))
+        .unwrap()
+        .index
+}
 
 pub(crate) fn owner(name: &str, ski: &str, usages: Vec<ExtendedKeyUsagePurpose>) -> Arc<Endpoint> {
     let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
