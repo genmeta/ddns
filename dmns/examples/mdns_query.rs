@@ -24,7 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("ambiguous interface for this IP".into());
     }
     let mdns = MulticastNameService::with(|_, _| None)?;
-    mdns.rejoin(interface.index, args.ip)?;
+    mdns.join(interface.index, args.ip)?;
     for (id, bindings) in mdns.resolve(&args.host, None, None).await? {
         for address in bindings.into_values().flatten() {
             println!(

@@ -5,12 +5,12 @@ use std::{
     sync::Arc,
 };
 
+use dbasis::net::AddrFamily;
 #[cfg(not(windows))]
 use libc::{
     AF_INET, AF_INET6, AF_UNSPEC, SOCK_DGRAM, addrinfo as AddrInfo, freeaddrinfo, getaddrinfo,
     sockaddr_in as SockAddrIn, sockaddr_in6 as SockAddrIn6,
 };
-use qbase::net::AddrFamily;
 #[cfg(windows)]
 use windows_sys::Win32::Networking::WinSock::{
     ADDRINFOA as AddrInfo, AF_INET, AF_INET6, AF_UNSPEC, SOCK_DGRAM, SOCKADDR_IN as SockAddrIn,

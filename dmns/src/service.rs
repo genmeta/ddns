@@ -6,8 +6,9 @@ use std::{
     time::Duration,
 };
 
+use dbasis::{Endpoint, EndpointAddr, Family, VarInt};
 use ddns::{
-    AddrResult, DhttpNameExt, Endpoint, EndpointAddr, Family, HostId, VarInt,
+    AddrResult, DhttpNameExt, HostId,
     io::{Class, E, Packet, QueryClass, QueryType, RData, ResourceRecord},
 };
 use tokio::{sync::oneshot, time};

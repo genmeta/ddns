@@ -4,7 +4,8 @@ use nom::{
     IResult,
     error::{Error, ErrorKind},
 };
-use qtls::CertificateDer;
+use rustls::crypto::CryptoProvider;
+use rustls_pki_types::CertificateDer;
 
 use super::{
     header::{Flags, Header, WriteHeader, be_header},
@@ -206,7 +207,7 @@ fn section_count(len: usize) -> io::Result<u16> {
 /// Decode a DNS packet with the E record verification policy of [`be_record`].
 pub fn be_packet<'a>(
     input: &'a [u8],
-    root_certs: Option<&[CertificateDer<'_>]>,
+    verification: Option<(&[CertificateDer<'_>], &CryptoProvider)>,
 ) -> IResult<&'a [u8], Packet> {
     let (mut remain, header) = be_header(input)?;
     validate_section_counts(remain, &header)?;
@@ -220,7 +221,7 @@ pub fn be_packet<'a>(
     let mut parse_records = |count| {
         let mut records = Vec::new();
         for _ in 0..count {
-            let (tail, record) = be_record(remain, input, root_certs)?;
+            let (tail, record) = be_record(remain, input, verification)?;
             remain = tail;
             records.extend(record);
         }

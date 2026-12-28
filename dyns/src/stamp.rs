@@ -9,7 +9,8 @@ use nom::{
     multi::length_data,
     number::streaming::{be_u16, be_u32},
 };
-use qtls::{CertificateDer, SignatureScheme, UnixTime};
+use rustls::{SignatureScheme, crypto::CryptoProvider};
+use rustls_pki_types::{CertificateDer, UnixTime};
 use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
 use x509_parser::parse_x509_certificate;
 
@@ -77,11 +78,16 @@ pub struct Credential {
 
 impl Credential {
     /// Verify the issuer, client-auth usage and signature against this E record.
-    pub fn verify(&self, record: &ResourceRecord, roots: &[CertificateDer<'_>]) -> io::Result<()> {
+    pub fn verify(
+        &self,
+        record: &ResourceRecord,
+        roots: &[CertificateDer<'_>],
+        provider: &CryptoProvider,
+    ) -> io::Result<()> {
         let message = record.signing_buffer(self)?;
         let cert = EndEntityCert::try_from(&self.cert)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid leaf certificate"))?;
-        let algorithms = qtls::default_provider().signature_verification_algorithms;
+        let algorithms = provider.signature_verification_algorithms;
         let (_, verifiers) = algorithms
             .mapping
             .iter()

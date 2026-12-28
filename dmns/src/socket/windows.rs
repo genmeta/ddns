@@ -5,7 +5,7 @@ use std::{
     ptr,
 };
 
-use ddns::Family;
+use dbasis::Family;
 use socket2::{SockAddr, Socket};
 use windows_sys::Win32::Networking::WinSock as ws;
 

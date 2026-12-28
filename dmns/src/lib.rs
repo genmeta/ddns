@@ -6,7 +6,8 @@ mod socket;
 
 use std::{collections::HashMap, io, sync::Arc, time::Duration};
 
-use ddns::{AddrResult, Endpoint, Family, HostId, Resolve};
+use dbasis::{Endpoint, Family};
+use ddns::{AddrResult, HostId, Resolve};
 pub use name::MulticastNameExt;
 pub use service::MulticastNameService;
 

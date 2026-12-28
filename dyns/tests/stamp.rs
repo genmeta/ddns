@@ -4,7 +4,8 @@ use ddns::{
     E, Signer,
     io::{Class, Packet, RData, ResourceRecord, WritePacket, be_name, be_packet, be_record},
 };
-use qtls::{CertificateDer, SignatureScheme};
+use rustls::{SignatureScheme, crypto::ring};
+use rustls_pki_types::CertificateDer;
 
 mod support;
 
@@ -34,7 +35,26 @@ fn signed(packet: &mut Packet, signer: Signer) -> Vec<u8> {
 }
 
 #[test]
+fn verification_uses_the_callers_provider() {
+    let (signer, root) = signer();
+    let roots = [root];
+    let mut packet = packet();
+    let wire = signed(&mut packet, signer);
+    let record = &packet.answers[0];
+    let credential = record.credential.as_ref().unwrap();
+    let mut provider = ring::default_provider();
+    credential.verify(record, &roots, &provider).unwrap();
+    assert!(be_packet(&wire, Some((&roots, &provider))).is_ok());
+
+    provider.signature_verification_algorithms.mapping = &[];
+    let error = credential.verify(record, &roots, &provider).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert!(be_packet(&wire, Some((&roots, &provider))).is_err());
+}
+
+#[test]
 fn forwarding_preserves_the_original_credential_without_a_signer() {
+    let provider = ring::default_provider();
     let (signer, root) = signer();
     let e = E::new(
         true,
@@ -54,22 +74,29 @@ fn forwarding_preserves_the_original_credential_without_a_signer() {
 
     let rr = &mut forwarded.answers[0];
     let credential: ddns::Credential = rr.credential.take().unwrap();
-    credential.verify(rr, std::slice::from_ref(&root)).unwrap();
+    credential
+        .verify(rr, std::slice::from_ref(&root), &provider)
+        .unwrap();
     rr.ttl += 1;
-    assert!(credential.verify(rr, std::slice::from_ref(&root)).is_err());
+    assert!(
+        credential
+            .verify(rr, std::slice::from_ref(&root), &provider)
+            .is_err()
+    );
     rr.ttl -= 1;
     rr.credential = Some(credential);
 
     forwarded.header.id = 9;
     forwarded.questions = Packet::query("alice.dhttp.net", 9).questions;
     let bytes = forwarded.to_bytes().unwrap();
-    let (rest, verified) = be_packet(&bytes, Some(&[root])).unwrap();
+    let (rest, verified) = be_packet(&bytes, Some((&[root], &provider))).unwrap();
     assert!(rest.is_empty());
     assert_eq!(verified.to_bytes().unwrap(), bytes);
 }
 
 #[test]
 fn ecdsa_signatures_are_delimited_by_their_encoded_length() {
+    let provider = ring::default_provider();
     let (owner, root) = support::issued_owner(
         &rcgen::CertificateParams::default(),
         &rcgen::PKCS_ECDSA_P256_SHA256,
@@ -80,19 +107,20 @@ fn ecdsa_signatures_are_delimited_by_their_encoded_length() {
     packet.answers[1].ttl = 120;
     let mut wire = signed(&mut packet, signature);
     wire.push(42);
-    let (rest, decoded) = be_packet(&wire, Some(&[root])).unwrap();
+    let (rest, decoded) = be_packet(&wire, Some((&[root], &provider))).unwrap();
     assert_eq!(rest, [42]);
     assert_eq!(decoded.to_bytes().unwrap(), wire[..wire.len() - 1]);
 }
 
 #[test]
 fn signature_covers_the_owner_name_type_class_and_ttl() {
+    let provider = ring::default_provider();
     let (signature, root) = signer();
     let wire = signed(&mut packet(), signature);
     let roots = [root];
     let (fields, _) = be_name(&wire[12..], &wire).unwrap();
     let at = wire.len() - fields.len();
-    assert!(be_packet(&wire, Some(&roots)).is_ok());
+    assert!(be_packet(&wire, Some((&roots, &provider))).is_ok());
     for (field, offset, mask) in [
         ("name", 13, 1),
         ("class", at + 3, 2),
@@ -102,12 +130,16 @@ fn signature_covers_the_owner_name_type_class_and_ttl() {
         let mut changed = wire.clone();
         changed[offset] ^= mask;
         assert!(be_packet(&changed, None).is_ok(), "{field}");
-        assert!(be_packet(&changed, Some(&roots)).is_err(), "{field}");
+        assert!(
+            be_packet(&changed, Some((&roots, &provider))).is_err(),
+            "{field}"
+        );
     }
 }
 
 #[test]
 fn signed_records_reject_encodings_that_cannot_be_forwarded_losslessly() {
+    let provider = ring::default_provider();
     let (signer, root) = signer();
     let wire = signed(&mut packet(), signer);
     let (fields, _) = be_name(&wire[12..], &wire).unwrap();
@@ -120,7 +152,10 @@ fn signed_records_reject_encodings_that_cannot_be_forwarded_losslessly() {
     ] {
         let mut changed = wire.clone();
         changed[offset] ^= mask;
-        assert!(be_packet(&changed, Some(&roots)).is_err(), "{field}");
+        assert!(
+            be_packet(&changed, Some((&roots, &provider))).is_err(),
+            "{field}"
+        );
         assert!(be_packet(&changed, None).is_err(), "{field}");
     }
     // Re-encoding would shorten a two-byte address count or sequence.
@@ -129,7 +164,7 @@ fn signed_records_reject_encodings_that_cannot_be_forwarded_losslessly() {
         wide.insert(at + 10 + offset, 0x40);
         let rdlen = (wide.len() - at - 10) as u16;
         wide[at + 8..at + 10].copy_from_slice(&rdlen.to_be_bytes());
-        assert!(be_packet(&wide, Some(&roots)).is_err());
+        assert!(be_packet(&wide, Some((&roots, &provider))).is_err());
         assert!(be_packet(&wide, None).is_err());
     }
 
@@ -140,6 +175,7 @@ fn signed_records_reject_encodings_that_cannot_be_forwarded_losslessly() {
 
 #[test]
 fn verification_is_explicit_and_never_falls_back_to_unsigned() {
+    let provider = ring::default_provider();
     let (signature, root) = signer();
     let (_, other) = signer();
     let roots = [other, root];
@@ -148,11 +184,11 @@ fn verification_is_explicit_and_never_falls_back_to_unsigned() {
     let (_, unsigned) = be_packet(&plain, None).unwrap();
     assert!(unsigned.answers[0].credential.is_none());
     assert_eq!(unsigned.to_bytes().unwrap(), plain);
-    assert!(be_packet(&plain, Some(&roots)).is_err());
+    assert!(be_packet(&plain, Some((&roots, &provider))).is_err());
     let wire = signed(&mut packet, signature);
-    assert!(be_packet(&wire, Some(&[])).is_err());
-    assert!(be_packet(&wire, Some(&roots[..1])).is_err());
-    let ([], verified) = be_packet(&wire, Some(&roots)).unwrap() else {
+    assert!(be_packet(&wire, Some((&[], &provider))).is_err());
+    assert!(be_packet(&wire, Some((&roots[..1], &provider))).is_err());
+    let ([], verified) = be_packet(&wire, Some((&roots, &provider))).unwrap() else {
         panic!("unexpected trailing bytes");
     };
     assert_eq!(verified.answers[0].credential, packet.answers[0].credential);
@@ -166,12 +202,16 @@ fn verification_is_explicit_and_never_falls_back_to_unsigned() {
         let mut changed = wire.clone();
         changed[index] ^= 0x80;
         assert!(be_packet(&changed, None).is_ok());
-        assert!(be_packet(&changed, Some(&roots)).is_err(), "byte {index}");
+        assert!(
+            be_packet(&changed, Some((&roots, &provider))).is_err(),
+            "byte {index}"
+        );
     }
 }
 
 #[test]
 fn compression_binds_the_expanded_name_and_survives_repacking() {
+    let provider = ring::default_provider();
     let (signature, root) = signer();
     let roots = [root];
     let mut packet = packet();
@@ -184,7 +224,7 @@ fn compression_binds_the_expanded_name_and_survives_repacking() {
     let (fields, _) = be_name(&wire[12..], wire).unwrap();
     let answer = wire.len() - fields.len() + 4;
     assert_eq!(&wire[answer..answer + 2], &[0xc0, 12]);
-    let (_, decoded) = be_packet(wire, Some(&roots)).unwrap();
+    let (_, decoded) = be_packet(wire, Some((&roots, &provider))).unwrap();
     assert_eq!(decoded.to_bytes().unwrap(), wire);
 
     // Move the answer into a different packet with the name written in full.
@@ -193,25 +233,26 @@ fn compression_binds_the_expanded_name_and_survives_repacking() {
     repacked[5] = 0;
     repacked.extend_from_slice(&wire[12..answer - 4]);
     repacked.extend_from_slice(&wire[answer + 2..]);
-    let (_, decoded) = be_packet(&repacked, Some(&roots)).unwrap();
+    let (_, decoded) = be_packet(&repacked, Some((&roots, &provider))).unwrap();
     assert_eq!(decoded.to_bytes().unwrap(), repacked);
 
     // A different question moves alice.dhttp.net from offset 12 to 16.
     let mut forwarded = wire[..12].to_vec();
     forwarded.extend_from_slice(b"\x03bob");
     forwarded.extend_from_slice(&wire[12..]);
-    assert!(be_packet(&forwarded, Some(&roots)).is_err());
+    assert!(be_packet(&forwarded, Some((&roots, &provider))).is_err());
     forwarded[answer + 4 + 1] = 16;
-    let (_, decoded) = be_packet(&forwarded, Some(&roots)).unwrap();
+    let (_, decoded) = be_packet(&forwarded, Some((&roots, &provider))).unwrap();
     assert_eq!(decoded.to_bytes().unwrap(), forwarded);
 
     // Changing only the target of the pointer must fail verification.
     wire[13] ^= 1;
-    assert!(be_packet(wire, Some(&roots)).is_err());
+    assert!(be_packet(wire, Some((&roots, &provider))).is_err());
 }
 
 #[test]
 fn signed_suffix_compression_preserves_following_record_offsets() {
+    let provider = ring::default_provider();
     let (signature, root) = signer();
     let mut packet = packet();
     packet.questions = Packet::query("bob.dhttp.net", 1).questions;
@@ -227,12 +268,13 @@ fn signed_suffix_compression_preserves_following_record_offsets() {
     let (third, _) = be_record(second, &wire, None).unwrap();
     let offset = (wire.len() - second.len()) as u16;
     assert!(third.starts_with(&(0xc000 | offset).to_be_bytes()));
-    let (_, decoded) = be_packet(&wire, Some(&[root])).unwrap();
+    let (_, decoded) = be_packet(&wire, Some((&[root], &provider))).unwrap();
     assert_eq!(decoded.to_bytes().unwrap(), wire);
 }
 
 #[test]
 fn records_from_different_publishers_verify_independently() {
+    let provider = ring::default_provider();
     let (first, first_root) = signer();
     let (second, second_root) = signer();
     let mut packet = packet();
@@ -243,32 +285,34 @@ fn records_from_different_publishers_verify_independently() {
     combined.extend_from_slice(&second_wire[12..]);
     combined[7] = 2;
     let roots = [first_root, second_root];
-    let (_, mut decoded) = be_packet(&combined, Some(&roots)).unwrap();
+    let (_, mut decoded) = be_packet(&combined, Some((&roots, &provider))).unwrap();
     assert_eq!(decoded.answers.len(), 2);
     decoded.answers.reverse();
     let forwarded = decoded.to_bytes().unwrap();
-    let (_, verified) = be_packet(&forwarded, Some(&roots)).unwrap();
+    let (_, verified) = be_packet(&forwarded, Some((&roots, &provider))).unwrap();
     assert_eq!(verified.to_bytes().unwrap(), forwarded);
     let (a, b) = decoded.answers.split_at_mut(1);
     std::mem::swap(&mut a[0].credential, &mut b[0].credential);
-    assert!(be_packet(&decoded.to_bytes().unwrap(), Some(&roots)).is_err());
-    let (rest, record) = be_record(&combined[12..], &combined, Some(&roots[..1])).unwrap();
+    assert!(be_packet(&decoded.to_bytes().unwrap(), Some((&roots, &provider))).is_err());
+    let (rest, record) =
+        be_record(&combined[12..], &combined, Some((&roots[..1], &provider))).unwrap();
     assert_eq!(record.unwrap().ttl(), 300);
     assert_eq!(rest, &combined[second_at..]);
-    assert!(be_record(rest, &combined, Some(&roots[..1])).is_err());
-    let ([], record) = be_record(rest, &combined, Some(&roots[1..])).unwrap() else {
+    assert!(be_record(rest, &combined, Some((&roots[..1], &provider))).is_err());
+    let ([], record) = be_record(rest, &combined, Some((&roots[1..], &provider))).unwrap() else {
         panic!("unexpected trailing bytes");
     };
     let record = record.unwrap();
     assert_eq!(record.ttl(), 120);
     assert_eq!(record.credential, packet.answers[0].credential);
     combined[second_at - 1] ^= 1;
-    assert!(be_packet(&combined, Some(&roots)).is_err());
-    assert!(be_record(&combined[second_at..], &combined, Some(&roots)).is_ok());
+    assert!(be_packet(&combined, Some((&roots, &provider))).is_err());
+    assert!(be_record(&combined[second_at..], &combined, Some((&roots, &provider))).is_ok());
 }
 
 #[test]
 fn only_e_records_are_signed_in_all_packet_sections() {
+    let provider = ring::default_provider();
     let (signature, root) = signer();
     let mut packet = packet();
     let plain = ResourceRecord::new(
@@ -281,7 +325,7 @@ fn only_e_records_are_signed_in_all_packet_sections() {
     packet.nameservers = packet.answers.clone();
     packet.additional = packet.answers.clone();
     let wire = signed(&mut packet, signature.clone());
-    let (_, decoded) = be_packet(&wire, Some(&[root])).unwrap();
+    let (_, decoded) = be_packet(&wire, Some((&[root], &provider))).unwrap();
     for section in [&decoded.answers, &decoded.nameservers, &decoded.additional] {
         assert!(section[0].credential.is_some());
         assert!(section[1].credential.is_none());
@@ -290,10 +334,10 @@ fn only_e_records_are_signed_in_all_packet_sections() {
 
     assert!(signature.sign(&plain).is_err());
     let credential = packet.answers[0].credential.take().unwrap();
-    assert!(credential.verify(&plain, &[]).is_err());
+    assert!(credential.verify(&plain, &[], &provider).is_err());
     let mut only_a = Packet::answer_records(1, vec![plain]);
     let mut wire = only_a.to_bytes().unwrap();
-    assert!(be_packet(&wire, Some(&[])).is_ok());
+    assert!(be_packet(&wire, Some((&[], &provider))).is_ok());
     let original = wire.clone();
     only_a.answers[0].credential = Some(credential);
     assert_eq!(
@@ -343,14 +387,9 @@ fn issuing_a_credential_requires_a_supported_scheme_and_matching_key() {
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
 
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let key = rustls::crypto::ring::sign::any_supported_type(&key.into()).unwrap();
     for certs in [vec![], owner.cert_chain().to_vec()] {
-        let owner = ddns::Endpoint::new(
-            owner.name(),
-            certs,
-            rustls_pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-            owner.ocsp().to_vec(),
-        )
-        .unwrap();
+        let owner = ddns::Endpoint::new(owner.name(), certs, key.clone(), owner.ocsp().to_vec());
         let invalid = Signer::new(owner, signature.schema());
         let error = invalid.sign(record).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);

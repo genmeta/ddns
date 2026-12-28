@@ -90,8 +90,9 @@ fn srv_reads_a_compressed_target_and_writes_an_uncompressed_target() {
 #[test]
 fn signed_rr_uses_network_order_and_the_length_through_signed_at() {
     use ddns::{E, Signer, io::WritePacket};
-    use qtls::{SignatureScheme, UnixTime};
     use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
+    use rustls::{SignatureScheme, crypto::ring};
+    use rustls_pki_types::UnixTime;
 
     let owner = super::authority::owner("alice.dhttp.net", "7:Alice", vec![ClientAuth, ServerAuth]);
     let record = E::new(true, 7u8.into(), Some([0.5, 1.0, 2.0]), []);
@@ -122,7 +123,7 @@ fn signed_rr_uses_network_order_and_the_length_through_signed_at() {
     let mut message = rr[..rr.len() - 66].to_vec();
     let length_at = rr.len() - fields.len() + 8;
     message[length_at..length_at + 2].copy_from_slice(&((end + 6) as u16).to_be_bytes());
-    let provider = qtls::default_provider();
+    let provider = ring::default_provider();
     let (_, algorithms) = provider
         .signature_verification_algorithms
         .mapping
@@ -148,10 +149,11 @@ fn expired_leaf_is_rejected_even_with_a_trusted_issuer() {
         [(owner.name(), &[E::new(true, 0u8.into(), None, [])][..])],
     );
     let mut wire = Vec::new();
-    let scheme = qtls::SignatureScheme::ED25519;
+    let scheme = rustls::SignatureScheme::ED25519;
     let signer = Signer::new(owner, scheme);
     packet.answers[0].credential = Some(signer.sign(&packet.answers[0]).unwrap());
     wire.put_packet(&packet).unwrap();
     assert!(be_packet(&wire, None).is_ok());
-    assert!(be_packet(&wire, Some(&[root])).is_err());
+    let provider = rustls::crypto::ring::default_provider();
+    assert!(be_packet(&wire, Some((&[root], &provider))).is_err());
 }
