@@ -40,7 +40,7 @@ It also includes the port in the network address, so a private endpoint no longe
 Routing a datagram to the intermediary “agent” is equivalent to routing it to the private endpoint. As long as the datagram identifies the private endpoint as its final destination, the intermediary “agent” only needs to forward it there.
 
 ```rust
-// Each address in an E record uses this qbase type.
+// Each address in an E record uses this dbasis type.
 pub enum EndpointAddr {
     Direct {
         addr: SocketAddr,
@@ -87,25 +87,28 @@ For convenience, `.dhttp.net` can be replaced with `~`. For example:
 
 ## DNS Resolution
 
-The workspace separates DNS records from the two network services.
+Each package has its own release cycle. `dyns` and `dmns` use `dbasis` 1.0.0
+for endpoint identities and addresses. The HTTP/3 examples below depend on
+the pending `doh3` migration.
 
 | Rust library | Cargo package | API |
 | --- | --- | --- |
 | `ddns` | `dyns` | `E`, `io::Packet`, `Resolve`, `Publish` and address selection |
-| `dmns` | `dmns` | `Mdns::with(ip, query)` resolves and answers local queries |
+| `dmns` | `dmns` | `MulticastNameService::with(addr_book)` resolves and answers local queries |
 | `doh3` | `doh3` | `Doh3::with_server(url)` resolves and publishes signed records over HTTP/3 |
 
-In a Tokio runtime, supply a local IP and a map of names to E records for
-mDNS. For HTTP/3, [initialize dhttp](doh3/examples/support/network.rs) once
+In a Tokio runtime, create one mDNS service and join each local interface
+using its system index and IP address. For HTTP/3, [initialize dhttp](doh3/examples/support/network.rs) once
 and configure independent DNS resolution for the server.
 
 ```rust
 use ddns::{Publish, Resolve};
-use dmns::Mdns;
+use dmns::MulticastNameService;
 use doh3::Doh3;
 
 let servname = "alice.smith.dhttp.net";
-let mdns = Mdns::with(ip, move |name| records.get(name).cloned())?;
+let mdns = MulticastNameService::with(|_, _| None)?;
+mdns.join(ifindex, ip)?;
 let lan = mdns.resolve(servname, None, None).await?;
 
 let doh3 = Doh3::with_server("https://ddns.genmeta.net")?;
@@ -116,27 +119,40 @@ doh3.publish(Vec::new(), owner).await?;
 ```
 
 `Resolve::resolve` returns `io::Result<HashMap<HostId, AddrResult>>`. Each `HostId`
-combines the certificate's primary flag and sequence. Each `AddrResult` dereferences
-to its `addresses` field, a `SmallVec<[EndpointAddr; 4]>` with the ports from the records.
-For mDNS, `bound` is `Some(ip)` with the local interface IP passed to `Mdns::with`.
-For DoH3, `bound` is `None`.
+combines the certificate's primary flag and sequence. Each `AddrResult` is a
+`HashMap<Option<IpAddr>, Addresses>` that groups the host's endpoints by local IP.
+mDNS uses `Some(ip)` for the receiving interface’s local IP. DoH3 and `SystemDns`
+use `None` for unrestricted results. Each `Addresses` list is a
+`SmallVec<[EndpointAddr; 4]>` that preserves endpoint ports.
 A successful H3 lookup with no matching address returns an empty collection.
 A timeout returns `TimedOut`. Malformed responses and failed verification of
 every signature return `InvalidData`.
 
-`Mdns` requires `None` for both family and caller. It uses the bound IP's family
-and maps `alice.smith._dhttp.local` to `alice.smith.dhttp.net` before calling the
-application. A callback can return a current record or `None` to stay silent.
-Set the primary flag and certificate sequence on each record. The resolver
-collects replies from multiple hosts during the same 300 ms query window.
-For queries only, pass `|_| None`. Drop the instance to stop listening.
+`MulticastNameService` shares one IPv4 and one IPv6 socket across all interfaces. The application
+calls `join(ifindex, ip)` on link up or address change and `leave(ifindex, ip)`
+on removal. Each interface has one local IP per family. A late `leave` for the old
+IP leaves the new one active. On ESP-IDF, multiple IPv4 interfaces require
+`CONFIG_LWIP_NETBUF_RECVINFO=y`. IPv6 replies need a source scope ID on lwIP.
 
-`Doh3` stores only the HTTPS origin. dhttp handles encryption and connection
-reuse. The origin authorizes publisher names. The resolver derives each `HostId`
-from the leaf certificate used to verify the signature in `doh3::wire::MultiResponse`. `caller` and `owner`
-are shared `Arc<ddns::Endpoint>` values. A primary owner signs a complete
-snapshot on each publication. The application renews the lease or explicitly
-withdraws with an empty list. When a certificate changes under the same name,
+Pass `None` for both family and caller to query all joined interfaces.
+`resolve` collects replies for 300 ms. Use `query(name, timeout)` to choose a
+different window. Each query sends once per member and returns an empty map
+if no reply matches. Call `quit()` or drop the service to stop listening.
+
+The address book receives the lowercase application name and the local IP
+of the incoming interface. For example, `alice.smith._dhttp.local` maps to
+`alice.smith.dhttp.net`. Return `Some((endpoint, address))` to reply on that
+interface. The service derives the primary flag and sequence from the endpoint.
+For queries only, pass `|_, _| None`.
+
+`Doh3` verifies E records with the roots configured in `qtls`. dhttp handles
+encryption and connection reuse. The origin authorizes publisher names and
+returns one DNS response containing the original signed E records. The resolver
+verifies each `ResourceRecord.credential` and derives the `HostId` from its leaf
+certificate. `caller` and `owner` are shared `Arc<ddns::Endpoint>` values.
+A primary owner signs one E record with the complete address list. The
+application renews the lease or withdraws by signing an E record with an
+empty address list. When a certificate changes under the same name,
 dhttp 0.8 may reuse a connection authenticated with the previous certificate.
 
 <p align="center">
@@ -146,7 +162,7 @@ dhttp 0.8 may reuse a connection authenticated with the previous certificate.
 `alice.smith~` can correspond to multiple endpoints, such as a phone and a computer, and each endpoint can have a different number of E records.
 An `E` record groups `EndpointAddr` values under one primary flag, certificate sequence and optional three-value workload.
 The address count uses a QUIC `VarInt`. Counts of 64 or more require the updated format on both ends. The entire RDATA must fit in 65,535 bytes.
-Each E record contains one host's complete address list. If a `HostId` appears more than once, the resolver uses the last record with matching addresses.
+Each E record contains one host's complete address list. The resolver keeps the last record with matching addresses for each `(HostId, bound)` pair.
 A query for `alice.smith.dhttp.net:1` selects sequence 1 and keeps primary and secondary hosts separate. See the [DDns protocol](https://docs.dhttp.net/en/docs/protocol/ddns) for the `~` naming rules.
 
 ## Quick Start

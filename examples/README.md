@@ -2,6 +2,8 @@
 
 Run the examples from the workspace root. Import `ddns::Resolve` for queries and
 `ddns::Publish` for publication. The core package is named `dyns`.
+Run the [mDNS example](#mdns-query) with `dmns`. The HTTP/3 examples depend on
+the pending `doh3` migration.
 
 ## [DNS over H3 query](../doh3/examples/query.rs)
 
@@ -15,6 +17,7 @@ build-time `DHTTP_NAME_SERVICE` or `https://ddns.genmeta.net`. The origin must
 be an HTTPS URL outside `dhttp.net` with no credentials, path, query or fragment.
 
 `resolve(servname, None, None)` sends an anonymous GET to `/api/v2/lookup`.
+The server returns one DNS packet containing individually signed E records.
 Pass `Some(caller.clone())` for a named request. Use a name such as
 `alice.smith.dhttp.net:7` for an exact certificate sequence.
 Both query examples print the primary flag, certificate sequence and address
@@ -29,9 +32,9 @@ cargo run -p doh3 --example publish -- \
 ```
 
 The example loads the named endpoint from `$DHTTP_HOME/<profile>/ssl` or
-`~/.dhttp/<profile>/ssl`. It signs a complete snapshot, sends it to
+`~/.dhttp/<profile>/ssl`. It signs one E resource record, sends the DNS packet to
 `/api/v2/publish` and prints the lease. The application handles renewal.
-**Omitting `--addr` withdraws the records** and requests a zero lease.
+**Omitting `--addr` withdraws the records** with a signed empty address list and requests a zero lease.
 
 ## [mDNS query](../dmns/examples/mdns_query.rs)
 
@@ -41,22 +44,31 @@ cargo run -p dmns --example mdns_query -- \
   --host sky.lee.dhttp.net
 ```
 
-Use a local IP. The address family follows that IP. For IPv6 the address must
-identify one local interface. The service domain defaults to `_dhttp.local`
-and can be set at build time with `DHTTP_MDNS_SERVICE_DOMAIN`.
+The example looks up the unique interface for `--ip` once and joins that
+address family. The application manages later interface changes with
+`join(ifindex, ip)` and `leave(ifindex, ip)`. The service suffix defaults to
+`._dhttp.local`. Include the leading dot when setting `DHTTP_MDNS_SERVICE_DOMAIN`
+at build time.
 
-To answer queries, supply a fast callback that looks up a lowercase application
-name in your own state. Return `None` to stay silent. For a primary endpoint
-listening on `local_addr` with certificate sequence 7, use the following code.
+The address book receives a lowercase application name and the local IP of
+the interface that received the query. Return `None` to stay silent. This
+example uses a primary `Arc<Endpoint>` with certificate sequence 7 and a
+listener at `local_addr`.
 
 ```rust
-use ddns::{E, EndpointAddr, HostId, Resolve};
-use dmns::Mdns;
+use std::time::Duration;
+use ddns::{EndpointAddr, HostId};
+use dmns::MulticastNameService;
 
-let record = E::new(true, 7u8.into(), None, [EndpointAddr::direct(local_addr)]);
-let mdns = Mdns::with(local_addr.ip(), move |name| {
-    (name == "alice.smith.dhttp.net").then(|| record.clone())
+let mdns = MulticastNameService::with(move |name, ip| {
+    (name == "alice.smith.dhttp.net" && ip == local_addr.ip())
+        .then(|| (endpoint.clone(), EndpointAddr::direct(local_addr)))
 })?;
-let hosts = mdns.resolve("alice.smith.dhttp.net:7", None, None).await?;
-let primary = hosts.get(&HostId::new(true, 7u8.into()));
+mdns.join(ifindex, local_addr.ip())?;
+let hosts = mdns.query("alice.smith.dhttp.net:7", Duration::from_millis(500)).await?;
+let primary = hosts
+    .get(&HostId::new(true, 7u8.into()))
+    .and_then(|bindings| bindings.get(&Some(local_addr.ip())));
+mdns.leave(ifindex, local_addr.ip())?;
+mdns.quit();
 ```

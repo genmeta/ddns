@@ -45,7 +45,7 @@ E 记录（Endpoint Address 记录）就是采用这个思路，为私网端点�
 只要数据报文写明最终目标地址是私网端点，中介“代理“只需简单地转发给目标地址即可。
 
 ```rust
-// E 记录中的每个地址都使用这个 qbase 类型。
+// E 记录中的每个地址都使用这个 dbasis 类型。
 pub enum EndpointAddr {
     Direct {
         addr: SocketAddr,
@@ -97,24 +97,26 @@ E 记录提供候选地址，实际可达性仍由连接层验证；[DQuic](http
 
 ## DNS 解析
 
-工作区包含三个库。应用可以按需选择局域网和 HTTP/3 查询方式。
+三个包独立发版。`dyns` 和 `dmns` 共用 `dbasis` 1.0.0 的端点与地址类型。
+下文的 HTTP/3 示例依赖仍待适配的 `doh3`。
 
 | Rust 库 | Cargo 包 | 对外能力 |
 | --- | --- | --- |
 | `ddns` | `dyns` | `E`、`io::Packet`、`Resolve`、`Publish` 和地址筛选 |
-| `dmns` | `dmns` | `Mdns::with(ip, query)` 负责局域网查询与应答 |
+| `dmns` | `dmns` | `MulticastNameService::with(addr_book)` 负责局域网查询与应答 |
 | `doh3` | `doh3` | `Doh3::with_server(url)` 通过 HTTP/3 查询和发布签名记录 |
 
-在 Tokio 运行时中，给 mDNS 传入本地 IP 和查询记录的闭包。
+在 Tokio 运行时中创建一个 mDNS 实例，传入查询记录的闭包，再按系统网卡索引和本地 IP 加入组播。
 使用 HTTP/3 时，应用需先[初始化 dhttp](doh3/examples/support/network.rs)，为服务器域名配置独立的引导解析。
 
 ```rust
 use ddns::{Publish, Resolve};
-use dmns::Mdns;
+use dmns::MulticastNameService;
 use doh3::Doh3;
 
 let servname = "alice.smith.dhttp.net";
-let mdns = Mdns::with(ip, move |name| records.get(name).cloned())?;
+let mdns = MulticastNameService::with(|_, _| None)?;
+mdns.join(ifindex, ip)?;
 let lan = mdns.resolve(servname, None, None).await?;
 
 let doh3 = Doh3::with_server("https://ddns.genmeta.net")?;
@@ -125,20 +127,31 @@ doh3.publish(Vec::new(), owner).await?;
 ```
 
 `Resolve::resolve` 返回 `io::Result<HashMap<HostId, AddrResult>>`。主证书标记和证书序号共同组成 `HostId`。
-`AddrResult` 可解引用到 `addresses`，类型为 `SmallVec<[EndpointAddr; 4]>`，端口沿用 E 记录中的值。
-mDNS 的 `bound` 为 `Some(ip)`，其中 `ip` 是传给 `Mdns::with` 的本地网卡 IP。DoH3 的 `bound` 为 `None`。
+`AddrResult` 是 `HashMap<Option<IpAddr>, Addresses>`，按本地 IP 对该主机的端点地址分组。
+mDNS 使用 `Some(ip)` 作为键，`ip` 是收到应答的网卡在该地址族下登记的本地 IP。DoH3 和 `SystemDns` 使用 `None`，表示不限制本地出口。
+`Addresses` 的类型为 `SmallVec<[EndpointAddr; 4]>`，保留各端点的端口。
 H3 查询成功但无匹配项时返回空集合，超时返回 `TimedOut`，
 报文损坏或全部签名验证失败返回 `InvalidData`。
 
-`Mdns` 的 `family` 与 `caller` 都必须传 `None`，地址族取自绑定 IP。
-收到 `alice.smith._dhttp.local` 时，闭包接收 `alice.smith.dhttp.net`，按当前状态返回一条 E 记录或 `None`。
-每条记录应设置主证书标记和序号。查询端会在同一个 300 毫秒窗口内收集多个主机的应答。
-仅查询时用 `|_| None`。释放实例即停止监听。
+`MulticastNameService` 的所有网卡共享一个 IPv4 和一个 IPv6 套接字。应用在网卡上线或地址变化时调用
+`join(ifindex, ip)`，地址移除时调用 `leave(ifindex, ip)`。每张网卡每个地址族保留一个本地 IP，
+迟到的旧 IP 退出事件不影响新地址。ESP-IDF 使用多张 IPv4 网卡须启用
+`CONFIG_LWIP_NETBUF_RECVINFO=y`。lwIP 上的 IPv6 应答需要源地址带有作用域索引。
 
-`Doh3` 只保存 HTTPS 服务器源地址，dhttp 负责传输加解密和连接复用。
-服务端校验发布者对域名的权限，查询端使用 `doh3::wire::MultiResponse` 中的叶证书验签，并从该证书提取 `HostId`。
-`caller` 和 `owner` 均为 `Arc<ddns::Endpoint>`。持有主证书的 `owner` 每次签名发布完整地址列表，
-应用根据返回的租期续租，显式传空列表可撤回。同名换证后，dhttp 0.8 可能复用旧证书建立的连接。
+`resolve` 的 `family` 与 `caller` 都必须传 `None`，默认收集 300 毫秒的应答。
+用 `query(name, timeout)` 可指定收集时长。每个已加入的接口发送一次查询，窗口结束时没有匹配应答就返回空表。
+调用 `quit()` 或释放实例即可停止监听。
+
+收到 `alice.smith._dhttp.local` 时，地址簿闭包接收 `alice.smith.dhttp.net` 和入接口的本地 IP。
+返回 `Some((endpoint, address))` 时，服务从端点证书取得主证书标记和序号，从入接口发出应答。
+只查询时传 `|_, _| None`。
+
+`Doh3` 使用 `qtls` 中预先设置的根证书验证 E 记录，dhttp 负责传输加解密和连接复用。
+服务端校验发布者对域名的权限，将各发布者签好的 E 记录合并到一份 DNS 应答中。
+查询端逐条验证 `ResourceRecord.credential`，并从各自的叶证书提取 `HostId`。
+`caller` 和 `owner` 均为 `Arc<ddns::Endpoint>`。持有主证书的 `owner` 将完整地址列表签成一条 E 记录。
+应用根据返回的租期续租，传入空列表时签发一条地址数为零的 E 记录以撤回发布。
+同名换证后，dhttp 0.8 可能复用旧证书建立的连接。
 
 <p align="center">
   <img src="https://media.dhttp.net/img/ddns/ddns-e-record.jpg" width="720" alt="DDns 将一个名字解析为多个端点各自的 E 记录与 Endpoint Address">
@@ -147,7 +160,7 @@ H3 查询成功但无匹配项时返回空集合，超时返回 `TimedOut`，
 `alice.smith~` 可对应手机、电脑等多个端点，每个端点也可拥有数量不同的 E 记录。
 每条 `E` 记录中的多个 `EndpointAddr` 共用主证书标记、证书序号和可选的三项负载。
 地址数量使用 QUIC `VarInt` 编码。达到 64 个地址时，收发双方都需要支持新格式。整条记录的 RDATA 最多为 65,535 字节。
-一条 E 记录包含一个主机的完整地址列表。同一 `HostId` 多次出现时，解析器采用最后一条有匹配地址的记录。
+一条 E 记录包含一个主机的完整地址列表。解析器为每个 `(HostId, bound)` 组合分别保留最后一条有匹配地址的记录。
 查询 `alice.smith.dhttp.net:1` 时只选序号 1，主、副证书仍对应不同的主机。`~` 的命名规则参阅 [DDns 协议文档](https://docs.dhttp.net/zh/docs/protocol/ddns)。
 
 ## 快速开始

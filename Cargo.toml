@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["dyns", "dmns", "doh3"]
+default-members = ["dyns", "dmns"]
 
 [workspace.package]
-version = "0.10.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -16,17 +16,12 @@ ddns = { package = "dyns", path = "dyns", version = "0.10.0" }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 nom = "8"
-qbase = { version = "0.9", features = ["ocsp-must-staple"] }
+dbasis = "1.0.0"
 qtls = { version = "0.3", features = ["ocsp-must-staple"] }
 rcgen = "0.14"
+rustls = { package = "qrustls", version = "=0.23.46", default-features = false, features = ["std"] }
 rustls-pki-types = "1"
 snafu = "0.9"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 tracing = "0.1"
 x509-parser = "0.18"
-
-# Share the local Endpoint type across dyns and dhttp during the upgrade.
-[patch.crates-io]
-dhttp = { path = "../dhttp/dhttp" }
-qbase = { path = "../dquic/qbase" }
-qtls = { path = "../dquic/qtls" }

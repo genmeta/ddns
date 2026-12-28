@@ -1,5 +1,24 @@
 # Changelog
 
+## dyns 0.10.0 - Unreleased
+
+### Changed
+
+- `dyns` uses `dbasis` 1.0.0 for endpoint identities, addresses and variable-length
+  integers. The `ddns` library still exports `Endpoint`,
+  `EndpointAddr`, `Family` and `VarInt`.
+- `Endpoint::new` accepts a loaded signing key and returns `Arc<Endpoint>`.
+- Pass a `&CryptoProvider` as the last argument to `Credential::verify`.
+  Use `Some((roots, provider))` with `be_packet` and `be_record` to verify E
+  records, or `None` to decode without verification.
+
+## dmns 0.1.0 - Unreleased
+
+### Added
+
+- Dual-stack multicast discovery using `dyns` 0.10.0 and `dbasis` 1.0.0.
+  Call `join(ifindex, ip)` to add or refresh a local address.
+
 ## [0.9.0] - 2026-12-10
 
 ### Changed
