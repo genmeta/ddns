@@ -329,7 +329,7 @@ async fn only_trusted_signed_and_unsigned_records_reach_the_query() {
 }
 
 #[tokio::test(start_paused = true)]
-#[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn sending_and_receiving_share_one_deadline() {
     let mdns = MulticastNameService::with(
         |_, _| None,
@@ -337,49 +337,67 @@ async fn sending_and_receiving_share_one_deadline() {
         Arc::new(rustls::crypto::ring::default_provider()),
     )
     .unwrap();
-    let service = &*mdns.service;
-    let query = |hosts| {
-        service.queries.lock().unwrap().insert(
-            1,
-            Query {
-                name: "deadline.local".into(),
-                sequence: None,
-                hosts,
-            },
-        );
-        QueryGuard {
-            service,
-            id: Some(1),
-        }
+    let (index, ip) = loopback();
+    mdns.join(index, ip).unwrap();
+    let window = Duration::from_millis(300);
+    let start = time::Instant::now();
+    let mut query = Box::pin(mdns.query("deadline.local", window));
+    // Advance the clock before the I/O driver reports the socket writable.
+    tokio::select! {
+        biased;
+        _ = &mut query => panic!("query returned early"),
+        _ = time::advance(Duration::from_millis(80)) => {}
+    }
+    assert!(query.await.unwrap().is_empty());
+    assert_eq!(start.elapsed(), window);
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
+fn stalled_send_returns_collected_answers_or_times_out() {
+    use tokio::runtime::Builder;
+
+    // Leave the socket's runtime idle so only the query timer can make progress.
+    let network = Builder::new_current_thread().enable_io().build().unwrap();
+    let mdns = {
+        let _entered = network.enter();
+        MulticastNameService::with(
+            |_, _| None,
+            Arc::from([]),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .unwrap()
     };
-    let deadline = || time::Instant::now() + Duration::from_millis(300);
-    let end = deadline();
-    let hosts = query(HashMap::new())
-        .collect(end, async {
-            time::sleep(Duration::from_millis(80)).await;
-            (Ok(true), Ok(false))
-        })
-        .await
+    let (index, ip) = loopback();
+    mdns.join(index, ip).unwrap();
+    let clock = Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
         .unwrap();
-    assert!(hosts.is_empty());
-    assert_eq!(time::Instant::now(), end);
+    clock.block_on(async {
+        let queries = &mdns.service.queries;
+        let window = Duration::from_millis(300);
+        let query = |name| time::timeout(window * 2, mdns.query(name, window));
+        let start = time::Instant::now();
+        let error = query("stalled.local").await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(start.elapsed(), window);
+        assert!(queries.lock().unwrap().is_empty());
 
-    let end = deadline();
-    let stalled = query(HashMap::new())
-        .collect(end, std::future::pending())
-        .await;
-    assert_eq!(stalled.unwrap_err().kind(), io::ErrorKind::TimedOut);
-    assert_eq!(time::Instant::now(), end);
-    assert!(service.queries.lock().unwrap().is_empty());
-
-    let id = HostId::new(true, 1u8.into());
-    let results = HashMap::from([(id, AddrResult::new())]);
-    assert_eq!(
-        query(results.clone())
-            .collect(deadline(), std::future::pending())
-            .await
-            .unwrap(),
-        results
-    );
-    assert!(service.queries.lock().unwrap().is_empty());
+        let mut partial = Box::pin(query("partial.local"));
+        tokio::select! {
+            biased;
+            _ = &mut partial => panic!("query returned early"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let id = HostId::new(true, 1u8.into());
+        let results = HashMap::from([(id, AddrResult::new())]);
+        {
+            let mut pending = queries.lock().unwrap();
+            pending.values_mut().next().unwrap().hosts = results.clone();
+        }
+        assert_eq!(partial.await.unwrap().unwrap(), results);
+        assert!(queries.lock().unwrap().is_empty());
+    });
 }
