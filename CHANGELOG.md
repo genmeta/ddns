@@ -1,6 +1,37 @@
 # Changelog
 
-## dyns 0.10.0 - Unreleased
+## dyns 0.11.0 - Unreleased
+
+### Changed
+
+- `Resolve::resolve` now returns `io::Result<HashMap<HostId, AddrByIp>>`.
+  Each local IP maps to an `AddrResult` with `addresses: Vec<EndpointAddr>`
+  and `expire_at: Option<Instant>`. A deadline of `None` means use the list
+  once. This replaces the `Addresses` alias and the old `AddrResult` map.
+- Replace `E::into_addresses(family)` with `E::filter(family)`. Matching
+  addresses retain their original order and duplicates.
+- For DHTTP names, `SystemDns` changed its error kind from `NotFound` to
+  `Unsupported`.
+- `DhttpNameExt::split_by_colon` recognizes suffixes on bracketed IPv6
+  addresses and leaves bare IPv6 addresses intact.
+
+## dmns 0.2.0 - Unreleased
+
+### Changed
+
+- Use `MulticastNameService::with(answer, roots, provider)`. The callback
+  returns a complete E `ResourceRecord` with its multicast name and optional
+  credential, or `None` to stay silent.
+- Signed replies must pass verification against the supplied roots, application
+  name and host identity. Unsigned replies remain valid discovery hints.
+- `query` and `resolve` use `AddrByIp` from `dyns` 0.11.0. Read addresses from
+  `hosts[&id][&Some(ip)].addresses`. Multicast results always have
+  `expire_at: None`.
+- Sending and collecting replies share one deadline (300 ms for `resolve`).
+  If sending times out, the query returns any replies already collected or
+  `ErrorKind::TimedOut` if none arrived.
+
+## dyns 0.10.0 - 2026-12-28
 
 ### Changed
 
@@ -12,7 +43,7 @@
   Use `Some((roots, provider))` with `be_packet` and `be_record` to verify E
   records, or `None` to decode without verification.
 
-## dmns 0.1.0 - Unreleased
+## dmns 0.1.0 - 2026-12-28
 
 ### Added
 

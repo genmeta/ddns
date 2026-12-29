@@ -9,8 +9,9 @@ three-component version in its `Cargo.toml`.
 | Git tag | dyns | dmns | doh3 | New versions to publish |
 | --- | --- | --- | --- | --- |
 | `v0.10.0.0` | 0.10.0 | 0.1.0 | disabled | dyns, dmns |
-| `v0.10.0.1` | 0.10.0 | 0.1.0 | 0.1.0 | doh3 |
-| `v0.10.0.2` | 0.10.0 | 0.1.0 | 0.1.1 | doh3 |
+| `v0.11.0.0` | 0.11.0 | 0.2.0 | disabled | dyns, dmns |
+| `v0.11.0.1` | 0.11.0 | 0.2.0 | 0.1.0 | doh3 |
+| `v0.11.0.2` | 0.11.0 | 0.2.0 | 0.1.1 | doh3 |
 
 ## Select and publish versions
 
@@ -23,11 +24,11 @@ three-component version in its `Cargo.toml`.
    or run `gh workflow run publish-crates.yml --ref main`. The preview checks
    pending versions without uploading them.
 3. Tag the verified commit and push the tag. For example, for the first
-   release with `dyns` 0.10.0, run the following commands.
+   release with `dyns` 0.11.0, run the following commands.
 
 ```sh
-git tag -a v0.10.0.0 -m "Release dyns 0.10.0 and dmns 0.1.0"
-git push origin v0.10.0.0
+git tag -a v0.11.0.0 -m "Release dyns 0.11.0 and dmns 0.2.0"
+git push origin v0.11.0.0
 ```
 
 The workflow reads Cargo metadata at the tagged commit and checks each
@@ -42,11 +43,11 @@ any versions already uploaded.
 For a crate's first publication, configure the repository secret
 `CARGO_REGISTRY_TOKEN` with permission to create that crate. The workflow
 stops before uploading any package if this token is required and missing.
-The first release in the table needs this token for `dmns`.
+The first release of `doh3` will need this token.
 
 For existing crates, configure [Trusted Publishing](https://forge.rust-lang.org/infra/docs/trusted-publishing.html)
 on crates.io for `genmeta/ddns` and `publish-crates.yml`. Do this for each new
-crate after its first publication.
+crate after its first publication. Both `dyns` and `dmns` now require it.
 
 ## Local checks
 
