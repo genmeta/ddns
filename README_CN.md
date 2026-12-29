@@ -103,7 +103,7 @@ E 记录提供候选地址，实际可达性仍由连接层验证；[DQuic](http
 | Rust 库 | Cargo 包 | 对外能力 |
 | --- | --- | --- |
 | `ddns` | `dyns` | `E`、`io::Packet`、`Resolve`、`Publish` 和地址筛选 |
-| `dmns` | `dmns` | `MulticastNameService::with(addr_book)` 负责局域网查询与应答 |
+| `dmns` | `dmns` | `MulticastNameService::with(answer, roots, provider)` 负责局域网查询与应答 |
 | `doh3` | `doh3` | `Doh3::with_server(url)` 通过 HTTP/3 查询和发布签名记录 |
 
 在 Tokio 运行时中创建一个 mDNS 实例，传入查询记录的闭包，再按系统网卡索引和本地 IP 加入组播。
@@ -115,7 +115,7 @@ use dmns::MulticastNameService;
 use doh3::Doh3;
 
 let servname = "alice.smith.dhttp.net";
-let mdns = MulticastNameService::with(|_, _| None)?;
+let mdns = MulticastNameService::with(|_, _| None, roots, provider)?;
 mdns.join(ifindex, ip)?;
 let lan = mdns.resolve(servname, None, None).await?;
 
@@ -138,13 +138,13 @@ H3 查询成功但无匹配项时返回空集合，超时返回 `TimedOut`，
 迟到的旧 IP 退出事件不影响新地址。ESP-IDF 使用多张 IPv4 网卡须启用
 `CONFIG_LWIP_NETBUF_RECVINFO=y`。lwIP 上的 IPv6 应答需要源地址带有作用域索引。
 
-`resolve` 的 `family` 与 `caller` 都必须传 `None`，默认收集 300 毫秒的应答。
-用 `query(name, timeout)` 可指定收集时长。每个已加入的接口发送一次查询，窗口结束时没有匹配应答就返回空表。
+`resolve` 的 `family` 与 `caller` 都必须传 `None`，发送与收集共用 300 毫秒。
+`query(name, timeout)` 可指定总时长。成功发送后没有匹配应答就返回空表。
 调用 `quit()` 或释放实例即可停止监听。
 
-收到 `alice.smith._dhttp.local` 时，地址簿闭包接收 `alice.smith.dhttp.net` 和入接口的本地 IP。
-返回 `Some((endpoint, address))` 时，服务从端点证书取得主证书标记和序号，从入接口发出应答。
-只查询时传 `|_, _| None`。
+收到 `alice.smith._dhttp.local` 时，应答闭包接收 `alice.smith.dhttp.net` 和入接口的本地 IP。
+返回包含最终组播名称及可选签名的 E 记录 `ResourceRecord`，或返回 `None` 保持静默。
+接收端用传入的根证书和 provider 验证签名与身份后再提取地址。无签名记录仍可用于发现。
 
 `Doh3` 使用 `qtls` 中预先设置的根证书验证 E 记录，dhttp 负责传输加解密和连接复用。
 服务端校验发布者对域名的权限，将各发布者签好的 E 记录合并到一份 DNS 应答中。

@@ -6,12 +6,18 @@ use std::{
     time::Duration,
 };
 
-use dbasis::{Endpoint, EndpointAddr, Family, VarInt};
+use dbasis::{Family, VarInt};
 use ddns::{
     AddrResult, DhttpNameExt, HostId,
-    io::{Class, E, Packet, QueryClass, QueryType, RData, ResourceRecord},
+    io::{Class, Packet, QueryClass, QueryType, RData, ResourceRecord},
 };
+use rustls::{client::verify_server_name, crypto::CryptoProvider, server::ParsedCertificate};
+use rustls_pki_types::{CertificateDer, ServerName};
 use tokio::{sync::oneshot, time};
+use x509_parser::{
+    extensions::ParsedExtension, oid_registry::OID_X509_EXT_SUBJECT_KEY_IDENTIFIER,
+    parse_x509_certificate,
+};
 
 use super::{
     DHTTP_MDNS_SERVICE_DOMAIN, MdnsBindError, MulticastNameExt,
@@ -19,10 +25,10 @@ use super::{
 };
 
 const MAX_QUERIES: usize = 32;
-type AddrBook = dyn Fn(&str, IpAddr) -> Option<(Arc<Endpoint>, EndpointAddr)> + Send + Sync;
+type Answer = dyn Fn(&str, IpAddr) -> Option<ResourceRecord> + Send + Sync;
 
 struct Query {
-    name: String,
+    name: Arc<str>,
     sequence: Option<VarInt>,
     hosts: HashMap<HostId, AddrResult>,
 }
@@ -30,7 +36,9 @@ struct Query {
 struct Service {
     sock4: MdnsSocket,
     sock6: MdnsSocket,
-    addr_book: Box<AddrBook>,
+    answer: Box<Answer>,
+    roots: Arc<[CertificateDer<'static>]>,
+    provider: Arc<CryptoProvider>,
     queries: Mutex<HashMap<u16, Query>>,
 }
 
@@ -41,13 +49,13 @@ pub struct MulticastNameService {
 }
 
 impl MulticastNameService {
-    /// The address book receives the application name and the receiving interface's
-    /// local IP. Return None to stay silent, or use `|_, _| None` for lookup only.
+    /// Answer with a complete E record for the application name and receiving interface's
+    /// local IP, or return None to stay silent. Credentials are preserved on the wire.
+    /// Signed replies must verify against the supplied trust roots and provider.
     pub fn with(
-        addr_book: impl Fn(&str, IpAddr) -> Option<(Arc<Endpoint>, EndpointAddr)>
-        + Send
-        + Sync
-        + 'static,
+        answer: impl Fn(&str, IpAddr) -> Option<ResourceRecord> + Send + Sync + 'static,
+        roots: Arc<[CertificateDer<'static>]>,
+        provider: Arc<CryptoProvider>,
     ) -> Result<Self, MdnsBindError> {
         if !DHTTP_MDNS_SERVICE_DOMAIN
             .strip_prefix('.')
@@ -62,7 +70,9 @@ impl MulticastNameService {
         let service = Arc::new(Service {
             sock4: bind(Family::V4)?,
             sock6: bind(Family::V6)?,
-            addr_book: Box::new(addr_book),
+            answer: Box::new(answer),
+            roots,
+            provider,
             queries: Mutex::default(),
         });
         let (shutdown, stopped) = oneshot::channel();
@@ -97,13 +107,14 @@ impl MulticastNameService {
         socket.leave(&mut members, ifindex, ip)
     }
 
-    /// Send once on every joined interface and collect replies for the full window.
+    /// Send once per joined interface and collect replies within one shared deadline.
     /// A successful query with no matching replies returns an empty map.
     pub async fn query(
         &self,
         name: &str,
         timeout: Duration,
     ) -> io::Result<HashMap<HostId, AddrResult>> {
+        let deadline = time::Instant::now() + timeout;
         let (host, suffix) = name.split_by_colon();
         let (name, sequence) = if host.is_dhttp_name() {
             (host.local_name(), suffix)
@@ -141,7 +152,7 @@ impl MulticastNameService {
             queries.insert(
                 id,
                 Query {
-                    name: name.clone(),
+                    name: Arc::from(name.as_str()),
                     sequence,
                     hosts: HashMap::new(),
                 },
@@ -149,23 +160,19 @@ impl MulticastNameService {
             id
         };
         // Also remove the ID if sending fails or the caller cancels this future.
-        let mut guard = QueryGuard {
+        let guard = QueryGuard {
             service,
             id: Some(id),
         };
         let packet = Packet::query(name, id).to_bytes()?;
-        match tokio::join!(
-            service.sock4.multicast_query(&packet),
-            service.sock6.multicast_query(&packet)
-        ) {
-            (Ok(true), _) | (_, Ok(true)) => {}
-            (Err(error), _) | (_, Err(error)) => return Err(error),
-            (Ok(false), Ok(false)) => return Err(io::ErrorKind::NotConnected.into()),
-        }
-        time::sleep(timeout).await;
-        let query = service.queries.lock().unwrap().remove(&id).unwrap();
-        guard.id = None;
-        Ok(query.hosts)
+        guard
+            .collect(deadline, async {
+                tokio::join!(
+                    service.sock4.multicast_query(&packet),
+                    service.sock6.multicast_query(&packet)
+                )
+            })
+            .await
     }
 
     /// Wake the detached receiver and release both sockets as it exits.
@@ -179,6 +186,28 @@ struct QueryGuard<'a> {
     id: Option<u16>,
 }
 
+impl QueryGuard<'_> {
+    async fn collect(
+        mut self,
+        deadline: time::Instant,
+        send: impl Future<Output = (io::Result<bool>, io::Result<bool>)>,
+    ) -> io::Result<HashMap<HostId, AddrResult>> {
+        let sent = time::timeout_at(deadline, send).await;
+        match sent {
+            Ok((Ok(true), _) | (_, Ok(true))) => time::sleep_until(deadline).await,
+            Ok((Err(error), _) | (_, Err(error))) => return Err(error),
+            Ok((Ok(false), Ok(false))) => return Err(io::ErrorKind::NotConnected.into()),
+            Err(_) => {} // An interface that did send may already have collected answers.
+        }
+        let id = self.id.take().unwrap();
+        let query = self.service.queries.lock().unwrap().remove(&id).unwrap();
+        if sent.is_err() && query.hosts.is_empty() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(query.hosts)
+    }
+}
+
 impl Drop for QueryGuard<'_> {
     fn drop(&mut self) {
         if let Some(id) = self.id {
@@ -188,6 +217,36 @@ impl Drop for QueryGuard<'_> {
 }
 
 impl Service {
+    /// Check the certificate against the application name, not its multicast alias.
+    fn verified_host(&self, rr: &ResourceRecord) -> Option<HostId> {
+        let credential = rr.credential.as_ref()?;
+        credential.verify(rr, &self.roots, &self.provider).ok()?;
+        let host = rr.name().trim_end_matches('.').domain_name()?;
+        let name = ServerName::try_from(host.as_str()).ok()?;
+        let leaf = ParsedCertificate::try_from(&credential.cert).ok()?;
+        verify_server_name(&leaf, &name).ok()?;
+
+        // Endpoint::subject_id encodes sequence:id or sequence:kind:id in the leaf SKI.
+        let (_, cert) = parse_x509_certificate(&credential.cert).ok()?;
+        let ext = cert
+            .get_extension_unique(&OID_X509_EXT_SUBJECT_KEY_IDENTIFIER)
+            .ok()??;
+        let ParsedExtension::SubjectKeyIdentifier(ski) = ext.parsed_extension() else {
+            return None;
+        };
+        let mut fields = str::from_utf8(ski.0).ok()?.split(':');
+        let sequence = VarInt::from_u64(fields.next()?.parse().ok()?).ok()?;
+        let second = fields.next()?;
+        if fields.next().unwrap_or(second).is_empty() || fields.next().is_some() {
+            return None;
+        }
+        let usage = cert.extended_key_usage().ok()??.value;
+        Some(HostId::new(
+            usage.client_auth && usage.server_auth,
+            sequence,
+        ))
+    }
+
     async fn receive(&self) {
         let mut buf4 = vec![0; MAX_PACKET_LEN];
         let mut buf6 = vec![0; MAX_PACKET_LEN];
@@ -213,19 +272,34 @@ impl Service {
                 }
             };
             if packet.is_response() {
-                let mut queries = self.queries.lock().unwrap();
-                let Some(query) = queries.get_mut(&packet.id()) else {
+                let id = packet.id();
+                let Some((name, sequence)) = self
+                    .queries
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .map(|query| (query.name.clone(), query.sequence))
+                else {
                     continue;
                 };
                 let family = if ip.is_ipv4() { Family::V4 } else { Family::V6 };
                 for rr in packet.answers {
-                    let RData::E(record) = rr.data else { continue };
-                    if !rr.name.equal(&query.name)
-                        || query.sequence.is_some_and(|seq| seq != record.sequence())
+                    let RData::E(record) = &rr.data else { continue };
+                    if rr.cls != Class::IN
+                        || !rr.name.equal(&name)
+                        || sequence.is_some_and(|seq| seq != record.sequence())
                     {
                         continue;
                     }
-                    let id = record.host_id();
+                    // Verify the original signed record before taking its addresses, outside the query lock.
+                    if rr.credential.is_some() && self.verified_host(&rr) != Some(record.host_id())
+                    {
+                        continue;
+                    }
+                    let RData::E(record) = rr.data else {
+                        unreachable!()
+                    };
+                    let host = record.host_id();
                     let mut addresses = record.into_addresses(Some(family));
                     if addresses.is_empty() {
                         continue;
@@ -236,9 +310,17 @@ impl Service {
                     {
                         addresses.swap(0, index);
                     }
+                    let mut queries = self.queries.lock().unwrap();
+                    let Some(query) = queries.get_mut(&id) else {
+                        break;
+                    };
+                    // A cancelled query's numeric ID may already belong to a new query for the same name.
+                    if !Arc::ptr_eq(&query.name, &name) {
+                        break;
+                    }
                     query
                         .hosts
-                        .entry(id)
+                        .entry(host)
                         .or_default()
                         .insert(Some(ip), addresses);
                 }
@@ -259,18 +341,17 @@ impl Service {
                 let name = question.name().trim_end_matches('.');
                 if let Some(host) = name.domain_name()
                     && seen.insert(host.clone())
-                    && let Some((owner, addr)) = (self.addr_book)(&host, ip)
-                    && addr.addr().is_ipv4() == ip.is_ipv4()
+                    && let Some(rr) = (self.answer)(&host, ip)
+                    && rr.name.equal(name)
+                    && rr.cls == Class::IN
+                    && let RData::E(record) = &rr.data
+                    && !record.addresses().is_empty()
+                    && record
+                        .addresses()
+                        .iter()
+                        .all(|addr| addr.addr().is_ipv4() == ip.is_ipv4())
                 {
-                    let usage = owner.usage();
-                    let record = E::new(
-                        usage.client_auth && usage.server_auth,
-                        owner.sequence(),
-                        None,
-                        [addr],
-                    );
-                    let name = name.to_ascii_lowercase();
-                    answers.push(ResourceRecord::new(name, Class::IN, 300, RData::E(record)));
+                    answers.push(rr);
                 }
             }
             if !answers.is_empty() {

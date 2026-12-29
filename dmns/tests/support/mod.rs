@@ -1,6 +1,10 @@
 use std::{net::IpAddr, sync::Arc};
 
-use ddns::Endpoint;
+use ddns::{
+    E, Endpoint, EndpointAddr,
+    io::{Class, RData, ResourceRecord},
+};
+use dmns::MulticastNameExt;
 use rcgen::ExtendedKeyUsagePurpose;
 
 pub(crate) fn index(ip: IpAddr) -> u32 {
@@ -27,4 +31,20 @@ pub(crate) fn owner(name: &str, ski: &str, usages: Vec<ExtendedKeyUsagePurpose>)
     let cert = params.self_signed(&key).unwrap();
     let key = rustls::crypto::ring::sign::any_supported_type(&key.into()).unwrap();
     Endpoint::new(name, vec![cert.der().clone()], key, b"test-ocsp".to_vec())
+}
+
+pub(crate) fn answer(endpoint: &Endpoint, addr: EndpointAddr) -> ResourceRecord {
+    let usage = endpoint.usage();
+    let record = E::new(
+        usage.client_auth && usage.server_auth,
+        endpoint.sequence(),
+        None,
+        [addr],
+    );
+    ResourceRecord::new(
+        endpoint.name().local_name(),
+        Class::IN,
+        300,
+        RData::E(record),
+    )
 }

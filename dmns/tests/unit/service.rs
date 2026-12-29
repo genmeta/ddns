@@ -1,5 +1,7 @@
 use std::net::Ipv4Addr;
 
+use ddns::{E, Endpoint, EndpointAddr};
+
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/service.rs"));
 
 fn loopback() -> (u32, IpAddr) {
@@ -11,7 +13,12 @@ fn loopback() -> (u32, IpAddr) {
 #[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
 async fn quit_and_drop_release_both_sockets_even_without_traffic() {
     for explicit in [true, false] {
-        let mdns = MulticastNameService::with(|_, _| None).unwrap();
+        let mdns = MulticastNameService::with(
+            |_, _| None,
+            Arc::from([]),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .unwrap();
         let service = Arc::downgrade(&mdns.service);
         tokio::task::yield_now().await;
         if explicit {
@@ -32,7 +39,12 @@ async fn quit_and_drop_release_both_sockets_even_without_traffic() {
 #[tokio::test]
 #[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
 async fn query_distinguishes_sequences_from_ports_before_sending() {
-    let mdns = MulticastNameService::with(|_, _| None).unwrap();
+    let mdns = MulticastNameService::with(
+        |_, _| None,
+        Arc::from([]),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )
+    .unwrap();
     for name in ["printer.LOCAL.:65535", "alice.dhttp.net:65536"] {
         assert_eq!(
             mdns.query(name, Duration::ZERO).await.unwrap_err().kind(),
@@ -60,7 +72,12 @@ async fn query_distinguishes_sequences_from_ports_before_sending() {
 #[tokio::test]
 #[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn query_ids_are_released_on_send_failure_cancellation_and_completion() {
-    let mdns = MulticastNameService::with(|_, _| None).unwrap();
+    let mdns = MulticastNameService::with(
+        |_, _| None,
+        Arc::from([]),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )
+    .unwrap();
     let queries = &mdns.service.queries;
     let name = "no-response.local";
     assert_eq!(
@@ -98,7 +115,12 @@ async fn query_ids_are_released_on_send_failure_cancellation_and_completion() {
 #[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn only_matching_replies_fill_the_active_query() {
     let (index, ip) = loopback();
-    let mdns = MulticastNameService::with(|_, _| None).unwrap();
+    let mdns = MulticastNameService::with(
+        |_, _| None,
+        Arc::from([]),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )
+    .unwrap();
     mdns.join(index, ip).unwrap();
     let name = "answers.local";
     let mut query = Box::pin(mdns.query("answers.LOCAL.:443", Duration::from_millis(200)));
@@ -154,14 +176,21 @@ async fn deduplicates_questions_and_ignores_retired_query_types() {
     let owner = crate::support::owner(name, "7:test", vec![ClientAuth, ServerAuth]);
     let calls = Arc::new(Mutex::new(Vec::new()));
     let log = calls.clone();
-    let mdns = MulticastNameService::with(move |host, bound| {
-        // Other tests can multicast on the same loopback interface.
-        if !host.starts_with("dedup-") {
-            return None;
-        }
-        log.lock().unwrap().push((host.to_owned(), bound));
-        Some((owner.clone(), EndpointAddr::direct((bound, 8443).into())))
-    })
+    let mdns = MulticastNameService::with(
+        move |host, bound| {
+            // Other tests can multicast on the same loopback interface.
+            if !host.starts_with("dedup-") {
+                return None;
+            }
+            log.lock().unwrap().push((host.to_owned(), bound));
+            Some(crate::support::answer(
+                &owner,
+                EndpointAddr::direct((bound, 8443).into()),
+            ))
+        },
+        Arc::from([]),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )
     .unwrap();
     mdns.join(index, ip).unwrap();
     let mut packet = Packet::query(format!("Dedup-Alice{DHTTP_MDNS_SERVICE_DOMAIN}."), 42);
@@ -192,4 +221,165 @@ async fn deduplicates_questions_and_ignores_retired_query_types() {
     .await
     .unwrap();
     assert_eq!(*calls.lock().unwrap(), vec![(name.to_string(), ip)]);
+}
+
+#[tokio::test]
+#[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
+async fn only_trusted_signed_and_unsigned_records_reach_the_query() {
+    use ddns::Signer;
+    use rustls::SignatureScheme;
+
+    let mut ca = rcgen::CertificateParams::default();
+    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let issuer =
+        rcgen::CertifiedIssuer::self_signed(ca, rcgen::KeyPair::generate().unwrap()).unwrap();
+    let name = "signed.dhttp.net";
+    let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+    params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[2, 5, 29, 14],
+            b"\x04\x067:test".to_vec(),
+        ));
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let cert = params.signed_by(&key, &issuer).unwrap();
+    let key = rustls::crypto::ring::sign::any_supported_type(&key.into()).unwrap();
+    let owner = Endpoint::new(name, vec![cert.der().clone()], key, vec![]);
+    let signer = Signer::new(owner, SignatureScheme::ED25519);
+    let signed = |name: &str, sequence: u8| {
+        let data = E::new(
+            false,
+            sequence.into(),
+            None,
+            ["192.168.2.4:443".parse().unwrap()],
+        );
+        let mut rr = ResourceRecord::new(name.local_name(), Class::IN, 300, RData::E(data));
+        rr.credential = Some(signer.sign(&rr).unwrap());
+        rr
+    };
+    let (index, ip) = loopback();
+    let mdns = MulticastNameService::with(
+        |_, _| None,
+        Arc::from([issuer.der().clone()]),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )
+    .unwrap();
+    mdns.join(index, ip).unwrap();
+    for (host, accepted) in [(name, true), ("wrong.dhttp.net", false)] {
+        let mut query = Box::pin(mdns.query(host, Duration::from_millis(150)));
+        tokio::select! {
+            biased;
+            _ = &mut query => panic!("query returned early"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let id = *mdns.service.queries.lock().unwrap().keys().next().unwrap();
+        let mut tampered = signed(host, 7);
+        // Keep the signed name, sequence and certificate valid. Only change the address.
+        tampered.data = RData::E(E::new(
+            false,
+            7u8.into(),
+            None,
+            ["192.168.2.99:443".parse().unwrap()],
+        ));
+        let mut unsigned = signed(host, 10);
+        unsigned.credential = None;
+        let packet = Packet::answer_records(
+            id,
+            vec![signed(host, 7), tampered, signed(host, 8), unsigned],
+        );
+        mdns.service
+            .sock4
+            .send(index, ip, &packet.to_bytes().unwrap())
+            .await
+            .unwrap();
+        let hosts = query.await.unwrap();
+        assert_eq!(
+            hosts.contains_key(&HostId::new(false, 7u8.into())),
+            accepted
+        );
+        if accepted {
+            assert_eq!(
+                hosts[&HostId::new(false, 7u8.into())][&Some(ip)][0].addr(),
+                "192.168.2.4:443".parse().unwrap()
+            );
+        }
+        assert!(hosts.contains_key(&HostId::new(false, 10u8.into())));
+        assert_eq!(hosts.len(), 1 + usize::from(accepted));
+    }
+    mdns.leave(index, ip).unwrap();
+
+    // Round-trip the callback's signed record through the responder as well as the parser.
+    let responder = signed(name, 7);
+    let mdns = MulticastNameService::with(
+        move |host, _| (host == name).then(|| responder.clone()),
+        Arc::from([issuer.der().clone()]),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )
+    .unwrap();
+    mdns.join(index, ip).unwrap();
+    let hosts = mdns
+        .query("signed.dhttp.net:7", Duration::from_millis(300))
+        .await
+        .unwrap();
+    assert_eq!(
+        hosts[&HostId::new(false, 7u8.into())][&Some(ip)][0].addr(),
+        "192.168.2.4:443".parse().unwrap()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+#[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
+async fn sending_and_receiving_share_one_deadline() {
+    let mdns = MulticastNameService::with(
+        |_, _| None,
+        Arc::from([]),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )
+    .unwrap();
+    let service = &*mdns.service;
+    let query = |hosts| {
+        service.queries.lock().unwrap().insert(
+            1,
+            Query {
+                name: "deadline.local".into(),
+                sequence: None,
+                hosts,
+            },
+        );
+        QueryGuard {
+            service,
+            id: Some(1),
+        }
+    };
+    let deadline = || time::Instant::now() + Duration::from_millis(300);
+    let end = deadline();
+    let hosts = query(HashMap::new())
+        .collect(end, async {
+            time::sleep(Duration::from_millis(80)).await;
+            (Ok(true), Ok(false))
+        })
+        .await
+        .unwrap();
+    assert!(hosts.is_empty());
+    assert_eq!(time::Instant::now(), end);
+
+    let end = deadline();
+    let stalled = query(HashMap::new())
+        .collect(end, std::future::pending())
+        .await;
+    assert_eq!(stalled.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(time::Instant::now(), end);
+    assert!(service.queries.lock().unwrap().is_empty());
+
+    let id = HostId::new(true, 1u8.into());
+    let results = HashMap::from([(id, AddrResult::new())]);
+    assert_eq!(
+        query(results.clone())
+            .collect(deadline(), std::future::pending())
+            .await
+            .unwrap(),
+        results
+    );
+    assert!(service.queries.lock().unwrap().is_empty());
 }

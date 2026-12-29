@@ -94,7 +94,7 @@ the pending `doh3` migration.
 | Rust library | Cargo package | API |
 | --- | --- | --- |
 | `ddns` | `dyns` | `E`, `io::Packet`, `Resolve`, `Publish` and address selection |
-| `dmns` | `dmns` | `MulticastNameService::with(addr_book)` resolves and answers local queries |
+| `dmns` | `dmns` | `MulticastNameService::with(answer, roots, provider)` resolves and answers local queries |
 | `doh3` | `doh3` | `Doh3::with_server(url)` resolves and publishes signed records over HTTP/3 |
 
 In a Tokio runtime, create one mDNS service and join each local interface
@@ -107,7 +107,7 @@ use dmns::MulticastNameService;
 use doh3::Doh3;
 
 let servname = "alice.smith.dhttp.net";
-let mdns = MulticastNameService::with(|_, _| None)?;
+let mdns = MulticastNameService::with(|_, _| None, roots, provider)?;
 mdns.join(ifindex, ip)?;
 let lan = mdns.resolve(servname, None, None).await?;
 
@@ -135,15 +135,17 @@ IP leaves the new one active. On ESP-IDF, multiple IPv4 interfaces require
 `CONFIG_LWIP_NETBUF_RECVINFO=y`. IPv6 replies need a source scope ID on lwIP.
 
 Pass `None` for both family and caller to query all joined interfaces.
-`resolve` collects replies for 300 ms. Use `query(name, timeout)` to choose a
-different window. Each query sends once per member and returns an empty map
-if no reply matches. Call `quit()` or drop the service to stop listening.
+`resolve` allows 300 ms in total for sending and collecting replies.
+Use `query(name, timeout)` to choose a different total duration. A completed
+send with no matching replies yields an empty map. Call `quit()` or drop the
+service to stop listening.
 
-The address book receives the lowercase application name and the local IP
-of the incoming interface. For example, `alice.smith._dhttp.local` maps to
-`alice.smith.dhttp.net`. Return `Some((endpoint, address))` to reply on that
-interface. The service derives the primary flag and sequence from the endpoint.
-For queries only, pass `|_, _| None`.
+The callback receives the lowercase application name and local interface IP.
+For example, `alice.smith._dhttp.local` maps to `alice.smith.dhttp.net`.
+Return an E `ResourceRecord` with its final multicast name and optional
+credential, or `None` for silence. The receiver verifies signed records against
+the supplied roots and provider before accepting their addresses and host IDs.
+Unsigned records remain discovery hints.
 
 `Doh3` verifies E records with the roots configured in `qtls`. dhttp handles
 encryption and connection reuse. The origin authorizes publisher names and

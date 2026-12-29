@@ -70,7 +70,7 @@ pub fn split_by_colon(name: &str) -> io::Result<(&str, u16)> {
     let domain = host.trim_end_matches('.').to_ascii_lowercase();
     if domain == "dhttp.net" || domain.ends_with(DHTTP_SUFFIX) {
         return Err(io::Error::new(
-            io::ErrorKind::NotFound,
+            io::ErrorKind::Unsupported,
             "DHTTP names require a DHTTP resolver",
         ));
     }

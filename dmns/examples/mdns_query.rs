@@ -1,8 +1,9 @@
-use std::net::IpAddr;
+use std::{net::IpAddr, path::PathBuf, sync::Arc};
 
 use clap::Parser;
 use ddns::Resolve;
 use dmns::MulticastNameService;
+use rustls_pki_types::{CertificateDer, pem::PemObject};
 
 #[derive(Debug, Parser)]
 struct Args {
@@ -10,6 +11,9 @@ struct Args {
     ip: IpAddr,
     #[arg(long)]
     host: String,
+    /// Trusted PEM roots for signed replies. Without roots only unsigned answers are accepted.
+    #[arg(long)]
+    roots: Option<PathBuf>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -23,7 +27,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if matches.next().is_some() {
         return Err("ambiguous interface for this IP".into());
     }
-    let mdns = MulticastNameService::with(|_, _| None)?;
+    let roots = match args.roots {
+        Some(path) => CertificateDer::pem_file_iter(path)?.collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
+    let mdns = MulticastNameService::with(
+        |_, _| None,
+        roots.into(),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )?;
     mdns.join(interface.index, args.ip)?;
     for (id, bindings) in mdns.resolve(&args.host, None, None).await? {
         for address in bindings.into_values().flatten() {
