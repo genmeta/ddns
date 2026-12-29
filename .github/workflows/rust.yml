@@ -8,6 +8,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # The next nightly fails to compile asn1-rs 0.7.2 (E0308).
+  NIGHTLY_TOOLCHAIN: nightly-2026-12-28
 
 jobs:
   build:
@@ -33,36 +35,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install latest rust nightly toolchain and rustfmt
+      - name: Install pinned Rust nightly with rustfmt
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
           components: rustfmt
       - name: Run rustfmt
-        run: cargo +nightly fmt --all -- --check
+        run: cargo fmt --all -- --check
   clippy:
     if: ${{ !endsWith(github.head_ref, '-dhttp-identity') && !endsWith(github.ref_name, '-dhttp-identity') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install latest rust nightly toolchain with clippy
+      - name: Install pinned Rust nightly with Clippy
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
           components: clippy
       - name: Run clippy
-        run: cargo +nightly clippy --all-targets -- -Dwarnings
+        run: cargo clippy --all-targets -- -Dwarnings
   doc:
     if: ${{ !endsWith(github.head_ref, '-dhttp-identity') && !endsWith(github.ref_name, '-dhttp-identity') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install latest rust nightly toolchain
+      - name: Install pinned Rust nightly
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
       - name: Run doc
-        run: RUSTDOCFLAGS="-D warnings" cargo +nightly doc --no-deps
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
   msrv:
     if: ${{ !endsWith(github.head_ref, '-dhttp-identity') && !endsWith(github.ref_name, '-dhttp-identity') }}
