@@ -27,7 +27,9 @@ async fn localhost_resolves_to_one_unbound_host_in_the_requested_family() {
         assert_eq!(hosts.len(), 1);
         let bindings = &hosts[&HostId::new(true, 0u8.into())];
         assert_eq!(bindings.len(), 1);
-        let addresses = &bindings[&None];
+        let result = &bindings[&None];
+        assert_eq!(result.expire_at, None);
+        let addresses = &result.addresses;
         assert!(!addresses.is_empty());
         for (index, addr) in addresses.iter().enumerate() {
             assert!(addr.is_ipv4());
@@ -47,10 +49,11 @@ async fn literals_preserve_ports_and_bare_ipv6_uses_the_default_port() {
         ("[::1]:9443", "[::1]:9443"),
     ] {
         let hosts = SystemDns.resolve(name, None, None).await.unwrap();
-        let addresses = &hosts[&HostId::new(true, 0u8.into())][&None];
+        let result = &hosts[&HostId::new(true, 0u8.into())][&None];
+        assert_eq!(result.expire_at, None);
         assert_eq!(
-            addresses.as_slice(),
-            &[EndpointAddr::direct(expected.parse().unwrap())]
+            result.addresses,
+            [EndpointAddr::direct(expected.parse().unwrap())]
         );
     }
     for (name, family) in [("127.0.0.1", Family::V6), ("[::1]:9443", Family::V4)] {

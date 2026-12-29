@@ -1,8 +1,13 @@
-use std::{collections::HashMap, io, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bytes::Bytes;
 use ddns::{
-    AddrResult, DhttpNameExt, Endpoint, Family, HostId, Resolve, VarInt,
+    AddrByIp, AddrResult, DhttpNameExt, Endpoint, Family, HostId, Resolve, VarInt,
     io::{RData, ResourceRecord, be_packet},
 };
 use dhttp::Http3ErrorCode;
@@ -28,7 +33,7 @@ impl Resolve for Doh3 {
         servname: &str,
         family: Option<Family>,
         caller: Option<Arc<Endpoint>>,
-    ) -> io::Result<HashMap<HostId, AddrResult>> {
+    ) -> io::Result<HashMap<HostId, AddrByIp>> {
         let (host, sequence) = servname.split_by_colon();
         if !host.is_dhttp_name() {
             return Err(io::Error::new(
@@ -117,7 +122,8 @@ fn decode_lookup_response(
     sequence: Option<VarInt>,
     body: &[u8],
     roots: &[CertificateDer<'_>],
-) -> io::Result<HashMap<HostId, AddrResult>> {
+) -> io::Result<HashMap<HostId, AddrByIp>> {
+    let received_at = Instant::now();
     // Verify each answer separately so one bad publisher cannot hide the others.
     let Ok(([], packet)) = be_packet(body, None) else {
         return Err(io::Error::new(
@@ -133,7 +139,7 @@ fn decode_lookup_response(
     }
     let now = UnixTime::now().as_secs();
     let mut verified = packet.answers.is_empty();
-    let mut hosts = HashMap::<HostId, AddrResult>::new();
+    let mut hosts = HashMap::<HostId, AddrByIp>::new();
     for answer in packet.answers {
         let Some(id) = verified_host_id(&answer, roots, now) else {
             continue;
@@ -143,9 +149,17 @@ fn decode_lookup_response(
             continue;
         }
         if let RData::E(record) = answer.data {
-            let addresses = record.into_addresses(family);
+            let addresses = record.filter(family);
             if !addresses.is_empty() {
-                hosts.entry(id).or_default().insert(None, addresses);
+                let expire_at = match answer.ttl {
+                    0 => None,
+                    ttl => received_at.checked_add(Duration::from_secs(ttl.into())),
+                };
+                let result = AddrResult {
+                    addresses,
+                    expire_at,
+                };
+                hosts.entry(id).or_default().insert(None, result);
             }
         }
     }

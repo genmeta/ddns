@@ -47,6 +47,30 @@ fn split_by_colon_does_not_validate_the_host() {
 }
 
 #[test]
+fn split_by_colon_only_takes_a_suffix_from_bracketed_ipv6() {
+    for ip in ["::1", "2001:db8::1:443", "::ffff:192.0.2.1"] {
+        assert_eq!(ip.split_by_colon(), (ip, None));
+        assert_eq!(format!("[{ip}]").split_by_colon(), (ip, None));
+        assert_eq!(
+            format!("[{ip}]:443").split_by_colon(),
+            (ip, Some(443u16.into()))
+        );
+    }
+}
+
+#[test]
+fn split_by_colon_leaves_port_range_checks_to_the_caller() {
+    assert_eq!(
+        "[::1]:65536".split_by_colon(),
+        ("::1", Some(65536u32.into()))
+    );
+    assert_eq!(
+        "localhost:65536".split_by_colon(),
+        ("localhost", Some(65536u32.into()))
+    );
+}
+
+#[test]
 fn dhttp_lookup_preserves_sequences_beyond_port_range() {
     assert_eq!(
         "Alice.DHTTP.NET.:65536".split_by_colon(),
@@ -64,7 +88,14 @@ fn dhttp_lookup_preserves_sequences_beyond_port_range() {
 #[test]
 fn split_by_colon_preserves_malformed_suffixes_for_validation() {
     for name in [
-        "::1",
+        "::1.",
+        "[::1",
+        "[::1]:443.",
+        "[not:ipv6]:443",
+        "[::1]:",
+        "[::1]:https",
+        "[::1]:1:2",
+        "[::1]:4611686018427387904",
         "alice.dhttp.net:",
         "alice.dhttp.net:1:2",
         "alice.dhttp.net:+2",

@@ -1,14 +1,14 @@
 use std::{
     collections::{HashMap, HashSet},
     io,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use dbasis::{Family, VarInt};
 use ddns::{
-    AddrResult, DhttpNameExt, HostId,
+    AddrByIp, AddrResult, DhttpNameExt, HostId,
     io::{Class, Packet, QueryClass, QueryType, RData, ResourceRecord},
 };
 use rustls::{client::verify_server_name, crypto::CryptoProvider, server::ParsedCertificate};
@@ -30,7 +30,7 @@ type Answer = dyn Fn(&str, IpAddr) -> Option<ResourceRecord> + Send + Sync;
 struct Query {
     name: Arc<str>,
     sequence: Option<VarInt>,
-    hosts: HashMap<HostId, AddrResult>,
+    hosts: HashMap<HostId, AddrByIp>,
 }
 
 struct Service {
@@ -113,7 +113,7 @@ impl MulticastNameService {
         &self,
         name: &str,
         timeout: Duration,
-    ) -> io::Result<HashMap<HostId, AddrResult>> {
+    ) -> io::Result<HashMap<HostId, AddrByIp>> {
         let deadline = time::Instant::now() + timeout;
         let (host, suffix) = name.split_by_colon();
         let (name, sequence) = if host.is_dhttp_name() {
@@ -199,7 +199,7 @@ struct QueryGuard<'a> {
 }
 
 impl QueryGuard<'_> {
-    fn finish(mut self) -> HashMap<HostId, AddrResult> {
+    fn finish(mut self) -> HashMap<HostId, AddrByIp> {
         self.release().unwrap().hosts
     }
 
@@ -271,97 +271,110 @@ impl Service {
                 }
             };
             if packet.is_response() {
-                let id = packet.id();
-                let Some((name, sequence)) = self
-                    .queries
-                    .lock()
-                    .unwrap()
-                    .get(&id)
-                    .map(|query| (query.name.clone(), query.sequence))
-                else {
-                    continue;
-                };
-                let family = if ip.is_ipv4() { Family::V4 } else { Family::V6 };
-                for rr in packet.answers {
-                    let RData::E(record) = &rr.data else { continue };
-                    if rr.cls != Class::IN
-                        || !rr.name.equal(&name)
-                        || sequence.is_some_and(|seq| seq != record.sequence())
-                    {
-                        continue;
-                    }
-                    // Verify the original signed record before taking its addresses, outside the query lock.
-                    if rr.credential.is_some() && self.verified_host(&rr) != Some(record.host_id())
-                    {
-                        continue;
-                    }
-                    let RData::E(record) = rr.data else {
-                        unreachable!()
-                    };
-                    let host = record.host_id();
-                    let mut addresses = record.into_addresses(Some(family));
-                    if addresses.is_empty() {
-                        continue;
-                    }
-                    if let Some(index) = addresses
-                        .iter()
-                        .position(|addr| addr.addr().ip() == source.ip())
-                    {
-                        addresses.swap(0, index);
-                    }
-                    let mut queries = self.queries.lock().unwrap();
-                    let Some(query) = queries.get_mut(&id) else {
-                        break;
-                    };
-                    // A cancelled query's numeric ID may already belong to a new query for the same name.
-                    if !Arc::ptr_eq(&query.name, &name) {
-                        break;
-                    }
-                    query
-                        .hosts
-                        .entry(host)
-                        .or_default()
-                        .insert(Some(ip), addresses);
-                }
+                self.on_reply(packet, ip, source);
                 continue;
             }
 
-            let mut seen = HashSet::new();
-            let mut answers = Vec::new();
-            for question in &packet.questions {
-                if !matches!(question.qclass(), QueryClass::IN | QueryClass::Any)
-                    || !matches!(
-                        question.qtype(),
-                        QueryType::A | QueryType::AAAA | QueryType::E | QueryType::Any
-                    )
-                {
-                    continue;
-                }
-                let name = question.name().trim_end_matches('.');
-                if let Some(host) = name.domain_name()
-                    && seen.insert(host.clone())
-                    && let Some(rr) = (self.answer)(&host, ip)
-                    && rr.name.equal(name)
-                    && rr.cls == Class::IN
-                    && let RData::E(record) = &rr.data
-                    && !record.addresses().is_empty()
-                    && record
-                        .addresses()
-                        .iter()
-                        .all(|addr| addr.addr().is_ipv4() == ip.is_ipv4())
-                {
-                    answers.push(rr);
-                }
+            let answers = self.on_query(&packet, ip);
+            if answers.is_empty() {
+                continue;
             }
-            if !answers.is_empty() {
-                let result = match Packet::answer_records(packet.id(), answers).to_bytes() {
-                    Ok(bytes) => socket.send(ifindex, ip, &bytes).await,
-                    Err(error) => Err(error),
-                };
-                if let Err(error) = result {
-                    tracing::warn!(%ip, %error, "mDNS reply failed");
-                }
+            let result = match Packet::answer_records(packet.id(), answers).to_bytes() {
+                Ok(bytes) => socket.send(ifindex, ip, &bytes).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                tracing::warn!(%ip, %error, "mDNS reply failed");
             }
         }
+    }
+
+    fn on_reply(&self, packet: Packet, ip: IpAddr, source: SocketAddr) {
+        let id = packet.id();
+        let Some((name, sequence)) = self
+            .queries
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|query| (query.name.clone(), query.sequence))
+        else {
+            return;
+        };
+        let family = if ip.is_ipv4() { Family::V4 } else { Family::V6 };
+        for rr in packet.answers {
+            let RData::E(record) = &rr.data else { continue };
+            if rr.cls != Class::IN
+                || !rr.name.equal(&name)
+                || sequence.is_some_and(|seq| seq != record.sequence())
+            {
+                continue;
+            }
+            // Verify the original signed record before taking its addresses, outside the query lock.
+            if rr.credential.is_some() && self.verified_host(&rr) != Some(record.host_id()) {
+                continue;
+            }
+            let RData::E(record) = rr.data else {
+                unreachable!()
+            };
+            let host = record.host_id();
+            let mut addresses = record.filter(Some(family));
+            if addresses.is_empty() {
+                continue;
+            }
+            if let Some(index) = addresses
+                .iter()
+                .position(|addr| addr.addr().ip() == source.ip())
+            {
+                addresses.swap(0, index);
+            }
+            let mut queries = self.queries.lock().unwrap();
+            let Some(query) = queries.get_mut(&id) else {
+                break;
+            };
+            // A cancelled query's numeric ID may already belong to a new query for the same name.
+            if !Arc::ptr_eq(&query.name, &name) {
+                break;
+            }
+            let result = AddrResult {
+                addresses,
+                expire_at: None,
+            };
+            query
+                .hosts
+                .entry(host)
+                .or_default()
+                .insert(Some(ip), result);
+        }
+    }
+
+    fn on_query(&self, packet: &Packet, from_ip: IpAddr) -> Vec<ResourceRecord> {
+        let mut seen = HashSet::new();
+        let mut answers = Vec::new();
+        for question in &packet.questions {
+            if !matches!(question.qclass(), QueryClass::IN | QueryClass::Any)
+                || !matches!(
+                    question.qtype(),
+                    QueryType::A | QueryType::AAAA | QueryType::E | QueryType::Any
+                )
+            {
+                continue;
+            }
+            let name = question.name().trim_end_matches('.');
+            if let Some(host) = name.domain_name()
+                && seen.insert(host.clone())
+                && let Some(rr) = (self.answer)(&host, from_ip)
+                && rr.name.equal(name)
+                && rr.cls == Class::IN
+                && let RData::E(record) = &rr.data
+                && !record.addresses().is_empty()
+                && record
+                    .addresses()
+                    .iter()
+                    .all(|addr| addr.addr().is_ipv4() == from_ip.is_ipv4())
+            {
+                answers.push(rr);
+            }
+        }
+        answers
     }
 }

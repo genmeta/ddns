@@ -42,7 +42,11 @@ fn accepts_a_plain_dns_response_with_no_answers() {
 const NAME: &str = "demo.dhttp.net";
 
 fn signed(owner: &Arc<Endpoint>, record: E) -> ResourceRecord {
-    let mut answer = ResourceRecord::new(NAME, Class::IN, 300, RData::E(record));
+    signed_with_ttl(owner, record, 300)
+}
+
+fn signed_with_ttl(owner: &Arc<Endpoint>, record: E, ttl: u32) -> ResourceRecord {
+    let mut answer = ResourceRecord::new(NAME, Class::IN, ttl, RData::E(record));
     let signer = Signer::new(owner.clone(), SignatureScheme::ED25519);
     answer.credential = Some(signer.sign(&answer).unwrap());
     answer
@@ -77,8 +81,8 @@ fn only_valid_signed_answers_for_the_requested_name_are_usable() {
         let hosts = decode_lookup_response(NAME, None, None, &body, roots).unwrap();
         assert_eq!(hosts.len(), 1);
         assert_eq!(
-            hosts[&HostId::new(true, 1u8.into())][&None].as_slice(),
-            &[address]
+            hosts[&HostId::new(true, 1u8.into())][&None].addresses,
+            [address]
         );
     }
     let body = Packet::answer_records(0, vec![valid]).to_bytes().unwrap();
@@ -123,13 +127,13 @@ fn sequence_filter_uses_the_signing_certificate_even_when_the_record_disagrees()
     );
     let hosts = decode_lookup_response(NAME, None, Some(1u8.into()), &body, roots).unwrap();
     assert_eq!(
-        hosts[&HostId::new(true, 1u8.into())][&None].as_slice(),
-        &[address]
+        hosts[&HostId::new(true, 1u8.into())][&None].addresses,
+        [address]
     );
 }
 
 #[test]
-fn a_repeated_host_replaces_its_whole_address_list() {
+fn a_repeated_host_replaces_its_addresses_and_expiration() {
     let owner = endpoint(NAME, 1, 0);
     let roots = &owner.cert_chain()[1..];
     let old = "192.0.2.1:443".parse().unwrap();
@@ -139,18 +143,20 @@ fn a_repeated_host_replaces_its_whole_address_list() {
     ];
     let answers = vec![
         signed(&owner, E::new(true, 1u8.into(), None, [old])),
-        signed(&owner, E::new(true, 1u8.into(), None, current)),
+        signed_with_ttl(&owner, E::new(true, 1u8.into(), None, current), 0),
     ];
     let body = Packet::answer_records(0, answers).to_bytes().unwrap();
     let id = HostId::new(true, 1u8.into());
     let hosts = decode_lookup_response(NAME, None, None, &body, roots).unwrap();
-    assert_eq!(hosts[&id][&None].as_slice(), &current);
+    assert_eq!(hosts[&id][&None].addresses, current);
+    assert_eq!(hosts[&id][&None].expire_at, None);
     let hosts = decode_lookup_response(NAME, Some(Family::V4), None, &body, roots).unwrap();
-    assert_eq!(hosts[&id][&None].as_slice(), &current[..1]);
+    assert_eq!(hosts[&id][&None].addresses, current[..1]);
+    assert_eq!(hosts[&id][&None].expire_at, None);
 }
 
 #[test]
-fn each_signing_host_keeps_its_own_addresses_for_the_same_name_and_sequence() {
+fn hosts_with_the_same_name_and_sequence_keep_separate_addresses_and_expirations() {
     let shared = "192.0.2.1:443".parse().unwrap();
     let other = "192.0.2.2:443".parse().unwrap();
     let primary = endpoint(NAME, 1, 0);
@@ -160,19 +166,23 @@ fn each_signing_host_keeps_its_own_addresses_for_the_same_name_and_sequence() {
         secondary.cert_chain()[1].clone(),
     ];
     let answers = vec![
-        signed(&primary, E::new(false, 0u8.into(), None, [shared])),
+        signed_with_ttl(&primary, E::new(false, 0u8.into(), None, [shared]), 60),
         signed(&secondary, E::new(false, 0u8.into(), None, [other, shared])),
     ];
     let body = Packet::answer_records(7, answers).to_bytes().unwrap();
+    let start = Instant::now();
     let hosts = decode_lookup_response(NAME, None, Some(1u8.into()), &body, &roots).unwrap();
+    let end = Instant::now();
     assert_eq!(hosts.len(), 2);
+    let primary = &hosts[&HostId::new(true, 1u8.into())][&None];
+    let secondary = &hosts[&HostId::new(false, 1u8.into())][&None];
+    assert_eq!(primary.addresses, [shared]);
+    assert_eq!(secondary.addresses, [other, shared]);
+    let received = primary.expire_at.unwrap() - Duration::from_secs(60);
+    assert!((start..=end).contains(&received));
     assert_eq!(
-        hosts[&HostId::new(true, 1u8.into())][&None].as_slice(),
-        &[shared]
-    );
-    assert_eq!(
-        hosts[&HostId::new(false, 1u8.into())][&None].as_slice(),
-        &[other, shared]
+        secondary.expire_at,
+        Some(received + Duration::from_secs(300))
     );
 }
 

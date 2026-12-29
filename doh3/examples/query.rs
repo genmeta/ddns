@@ -23,7 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = service.resolve(&options.host, None, None).await;
     dhttp::shutdown().await?;
     for (id, bindings) in result? {
-        for address in bindings.into_values().flatten() {
+        for address in bindings.into_values().flat_map(|result| result.addresses) {
             println!(
                 "primary={} sequence={} {address}",
                 id.is_primary(),

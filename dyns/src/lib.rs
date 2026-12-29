@@ -5,11 +5,16 @@ pub mod stamp;
 mod sys;
 pub mod util;
 
-use std::{collections::HashMap, io::Result, net::IpAddr, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    io::Result,
+    net::IpAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 pub use dbasis::{Endpoint, EndpointAddr, Family, VarInt};
 pub use io::{self as wire, E};
-use smallvec::SmallVec;
 pub use stamp::{Credential, Signer};
 pub use sys::SystemDns;
 pub use util::DhttpNameExt;
@@ -38,12 +43,18 @@ impl HostId {
     }
 }
 
-/// Distinct endpoint addresses for a single host.
-pub type Addresses = SmallVec<[EndpointAddr; 4]>;
+/// One host's addresses for a single local IP or an unrestricted lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddrResult {
+    /// Endpoint addresses in resolver preference order. Duplicates are allowed.
+    pub addresses: Vec<EndpointAddr>,
+    /// Cache deadline for the entire list. `None` means use once and do not cache.
+    pub expire_at: Option<Instant>,
+}
 
-/// A host's endpoint addresses grouped by local IP.
+/// A host's lookup results grouped by local IP.
 /// mDNS uses `Some(ip)`. Unrestricted lookups use `None`.
-pub type AddrResult = HashMap<Option<IpAddr>, Addresses>;
+pub type AddrByIp = HashMap<Option<IpAddr>, AddrResult>;
 
 /// Resolve a service name to address lists by host and local IP. A DHTTP suffix
 /// such as `:7` selects a certificate sequence. Each address carries its own port.
@@ -55,7 +66,7 @@ pub trait Resolve: Send + Sync {
         servname: &str,
         family: Option<Family>,
         caller: Option<Arc<Endpoint>>,
-    ) -> impl Future<Output = Result<HashMap<HostId, AddrResult>>> + Send;
+    ) -> impl Future<Output = Result<HashMap<HostId, AddrByIp>>> + Send;
 }
 
 /// Publish a complete snapshot for a named endpoint.

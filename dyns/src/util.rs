@@ -1,3 +1,5 @@
+use std::net::Ipv6Addr;
+
 use rustls_pki_types::DnsName;
 
 use crate::VarInt;
@@ -16,11 +18,12 @@ pub trait DhttpNameExt: AsRef<str> {
             && DnsName::try_from(host).is_ok()
     }
 
-    /// Split off a decimal VarInt and strip the final DNS dot without validating the host.
+    /// Split off a decimal VarInt and strip the final DNS dot or IPv6 brackets.
+    /// Bare IPv6 addresses have no suffix. Callers decide whether a suffix is a valid port.
     /// Leave malformed suffixes in the name so callers can reject them.
     fn split_by_colon(&self) -> (&str, Option<VarInt>) {
         let input = self.as_ref();
-        let (host, sequence) = if let Some((host, suffix)) = input.split_once(':')
+        let (host, sequence) = if let Some((host, suffix)) = input.rsplit_once(':')
             && suffix.bytes().all(|byte| byte.is_ascii_digit())
             && let Ok(value) = suffix.parse::<u64>()
             && let Ok(sequence) = VarInt::try_from(value)
@@ -29,7 +32,11 @@ pub trait DhttpNameExt: AsRef<str> {
         } else {
             (input, None)
         };
-        (host.strip_suffix('.').unwrap_or(host), sequence)
+        match host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            Some(ip) if ip.parse::<Ipv6Addr>().is_ok() => (ip, sequence),
+            None if !host.contains(':') => (host.strip_suffix('.').unwrap_or(host), sequence),
+            _ => (input, None),
+        }
     }
 
     /// Compare whole DNS names, ignoring ASCII case and trailing dots.

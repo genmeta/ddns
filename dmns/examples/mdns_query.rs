@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     mdns.join(interface.index, args.ip)?;
     for (id, bindings) in mdns.resolve(&args.host, None, None).await? {
-        for address in bindings.into_values().flatten() {
+        for address in bindings.into_values().flat_map(|result| result.addresses) {
             println!(
                 "primary={} sequence={} {address}",
                 id.is_primary(),
