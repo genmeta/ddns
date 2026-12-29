@@ -109,21 +109,21 @@ async fn shared_sockets_collect_both_families_and_leave_independently() {
     mdns.join(index(v6), v6).unwrap();
     let hosts = mdns.resolve(name, None, None).await.unwrap();
     assert_eq!(hosts[&id].len(), 2);
-    assert_eq!(hosts[&id][&Some(v4)].as_slice(), &[a]);
-    assert_eq!(hosts[&id][&Some(v6)].as_slice(), &[b]);
+    assert_eq!(hosts[&id][&Some(v4)].addresses, [a]);
+    assert_eq!(hosts[&id][&Some(v6)].addresses, [b]);
 
     mdns.leave(index(v4), v4).unwrap();
     mdns.leave(index(v4), v4).unwrap();
     let hosts = mdns.resolve(name, None, None).await.unwrap();
     assert_eq!(hosts[&id].len(), 1);
-    assert_eq!(hosts[&id][&Some(v6)].as_slice(), &[b]);
+    assert_eq!(hosts[&id][&Some(v6)].addresses, [b]);
 
     mdns.join(index(v4), v4).unwrap();
     mdns.leave(index(v4), "192.0.2.1".parse().unwrap()).unwrap();
     mdns.leave(index(v6), v6).unwrap();
     let hosts = mdns.resolve(name, None, None).await.unwrap();
     assert_eq!(hosts[&id].len(), 1);
-    assert_eq!(hosts[&id][&Some(v4)].as_slice(), &[a]);
+    assert_eq!(hosts[&id][&Some(v4)].addresses, [a]);
 }
 
 // A second applicable implementation makes the inferred type ambiguous if the service gains Publish.
@@ -163,11 +163,10 @@ async fn callback_reflects_updates_and_withdrawal_on_loopback() {
     for port in [8443, 8444] {
         let local = EndpointAddr::direct((Ipv4Addr::LOCALHOST, port).into());
         *state.lock().unwrap() = Some(local);
-        let result = mdns.query("ALICE.DHTTP.NET.:7", window).await.unwrap();
-        assert_eq!(
-            result[&HostId::new(false, 7u8.into())][&Some(ip)].as_slice(),
-            &[local]
-        );
+        let hosts = mdns.query("ALICE.DHTTP.NET.:7", window).await.unwrap();
+        let result = &hosts[&HostId::new(false, 7u8.into())][&Some(ip)];
+        assert_eq!(result.addresses, [local]);
+        assert_eq!(result.expire_at, None);
     }
     assert!(
         mdns.query("alice.dhttp.net:8", window)
@@ -213,8 +212,8 @@ async fn same_name_collects_replies_from_multiple_hosts() {
         let id = HostId::new(true, sequence.into());
         assert_eq!(hosts[&id].len(), 1);
         assert_eq!(
-            hosts[&id][&Some(ip.into())].as_slice(),
-            &[EndpointAddr::direct((ip, port).into())]
+            hosts[&id][&Some(ip.into())].addresses,
+            [EndpointAddr::direct((ip, port).into())]
         );
     }
 }
@@ -239,7 +238,7 @@ async fn repeated_host_replies_keep_one_complete_address_list() {
     let first = responder(8443);
     let _second = responder(8444);
     let hosts = first.resolve(name, None, None).await.unwrap();
-    let addresses = &hosts[&HostId::new(true, 1u8.into())][&Some(ip.into())];
+    let addresses = &hosts[&HostId::new(true, 1u8.into())][&Some(ip.into())].addresses;
     assert_eq!(addresses.len(), 1);
     assert!(matches!(addresses[0].addr().port(), 8443 | 8444));
 }
@@ -298,7 +297,7 @@ async fn ipv6_lookup_uses_the_interface_for_the_supplied_address() {
     let hosts = mdns.resolve("printer.local:443", None, None).await.unwrap();
     let bindings = &hosts[&HostId::new(true, 0u8.into())];
     assert_eq!(bindings.len(), 1);
-    assert_eq!(bindings[&Some(ip.into())].as_slice(), &[expected]);
+    assert_eq!(bindings[&Some(ip.into())].addresses, [expected]);
 }
 
 #[cfg(target_os = "macos")]
@@ -326,7 +325,7 @@ async fn rejoin_replaces_the_local_ip_and_ignores_a_delayed_leave() {
     let hosts = mdns.resolve("changed.local", None, None).await.unwrap();
     let bindings = &hosts[&HostId::new(true, 1u8.into())];
     assert_eq!(bindings.len(), 1);
-    assert_eq!(bindings[&Some(new)].as_slice(), &[expected]);
+    assert_eq!(bindings[&Some(new)].addresses, [expected]);
 }
 
 #[tokio::test]

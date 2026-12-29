@@ -20,7 +20,6 @@ dbasis.workspace = true
 nom.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
-smallvec = "1"
 tokio.workspace = true
 webpki = { package = "qwebpki", version = "0.103.17", default-features = false }
 x509-parser.workspace = true

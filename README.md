@@ -118,12 +118,17 @@ let lease = doh3.publish(addrs, owner.clone()).await?;
 doh3.publish(Vec::new(), owner).await?;
 ```
 
-`Resolve::resolve` returns `io::Result<HashMap<HostId, AddrResult>>`. Each `HostId`
-combines the certificate's primary flag and sequence. Each `AddrResult` is a
-`HashMap<Option<IpAddr>, Addresses>` that groups the host's endpoints by local IP.
+`Resolve::resolve` returns `io::Result<HashMap<HostId, AddrByIp>>`. Each `HostId`
+combines the certificate's primary flag and sequence. `AddrByIp` is a
+`HashMap<Option<IpAddr>, AddrResult>` that groups the host's results by local IP.
 mDNS uses `Some(ip)` for the receiving interface’s local IP. DoH3 and `SystemDns`
-use `None` for unrestricted results. Each `Addresses` list is a
-`SmallVec<[EndpointAddr; 4]>` that preserves endpoint ports.
+use `None` for unrestricted results.
+
+Each `AddrResult` contains `addresses: Vec<EndpointAddr>` and a cache deadline
+for the whole list, `expire_at: Option<Instant>`. `None` means the result is
+for this lookup only. `SystemDns` and mDNS always return `None`. DoH3 adds each
+record's TTL in seconds to the response time, with a zero TTL yielding `None`.
+
 A successful H3 lookup with no matching address returns an empty collection.
 A timeout returns `TimedOut`. Malformed responses and failed verification of
 every signature return `InvalidData`.

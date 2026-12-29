@@ -126,10 +126,14 @@ let lease = doh3.publish(addrs, owner.clone()).await?;
 doh3.publish(Vec::new(), owner).await?;
 ```
 
-`Resolve::resolve` 返回 `io::Result<HashMap<HostId, AddrResult>>`。主证书标记和证书序号共同组成 `HostId`。
-`AddrResult` 是 `HashMap<Option<IpAddr>, Addresses>`，按本地 IP 对该主机的端点地址分组。
+`Resolve::resolve` 返回 `io::Result<HashMap<HostId, AddrByIp>>`。主证书标记和证书序号共同组成 `HostId`。
+`AddrByIp` 是 `HashMap<Option<IpAddr>, AddrResult>`，按本地 IP 对该主机的解析结果分组。
 mDNS 使用 `Some(ip)` 作为键，`ip` 是收到应答的网卡在该地址族下登记的本地 IP。DoH3 和 `SystemDns` 使用 `None`，表示不限制本地出口。
-`Addresses` 的类型为 `SmallVec<[EndpointAddr; 4]>`，保留各端点的端口。
+
+每个 `AddrResult` 包含地址列表 `addresses: Vec<EndpointAddr>` 和整组地址的过期时间 `expire_at: Option<Instant>`。
+`expire_at` 为 `None` 表示结果仅供本次查询使用，不应缓存。`SystemDns` 和 mDNS 始终返回 `None`。
+DoH3 将收到应答的时间加上每条记录的 TTL 秒数作为过期时间，TTL 为 0 时返回 `None`。
+
 H3 查询成功但无匹配项时返回空集合，超时返回 `TimedOut`，
 报文损坏或全部签名验证失败返回 `InvalidData`。
 

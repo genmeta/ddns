@@ -18,7 +18,7 @@ use windows_sys::Win32::Networking::WinSock::{
 };
 
 use crate::{
-    AddrResult, Addresses, Endpoint, EndpointAddr, Family, HostId, Resolve, util::DHTTP_SUFFIX,
+    AddrByIp, AddrResult, Endpoint, EndpointAddr, Family, HostId, Resolve, util::DHTTP_SUFFIX,
 };
 
 /// Resolve `host`, `host:port` or `[IPv6]:port` through the system resolver.
@@ -34,13 +34,13 @@ impl Resolve for SystemDns {
         servname: &str,
         family: Option<Family>,
         _caller: Option<Arc<Endpoint>>,
-    ) -> io::Result<HashMap<HostId, AddrResult>> {
+    ) -> io::Result<HashMap<HostId, AddrByIp>> {
         let (host, port) = split_by_colon(servname)?;
         let addresses = if let Ok(ip) = host.parse::<IpAddr>() {
             if family.is_some_and(|family| family != ip.family()) {
                 return Ok(HashMap::new());
             }
-            Addresses::from_slice(&[EndpointAddr::direct(SocketAddr::new(ip, port))])
+            vec![EndpointAddr::direct(SocketAddr::new(ip, port))]
         } else {
             let host = host.to_owned();
             tokio::task::spawn_blocking(move || lookup(&host, port, family))
@@ -50,9 +50,13 @@ impl Resolve for SystemDns {
         if addresses.is_empty() {
             return Ok(HashMap::new());
         }
+        let result = AddrResult {
+            addresses,
+            expire_at: None,
+        };
         Ok(HashMap::from([(
             HostId::new(true, 0u8.into()),
-            AddrResult::from([(None, addresses)]),
+            AddrByIp::from([(None, result)]),
         )]))
     }
 }
@@ -99,7 +103,7 @@ fn init_winsock() -> io::Result<()> {
     Ok(())
 }
 
-fn lookup(host: &str, port: u16, family: Option<Family>) -> io::Result<Addresses> {
+fn lookup(host: &str, port: u16, family: Option<Family>) -> io::Result<Vec<EndpointAddr>> {
     use std::{
         ffi::CString,
         net::{Ipv4Addr, SocketAddrV6},
@@ -109,7 +113,7 @@ fn lookup(host: &str, port: u16, family: Option<Family>) -> io::Result<Addresses
     let host = CString::new(host)?;
     #[cfg(windows)]
     init_winsock()?;
-    let mut addresses = Addresses::new();
+    let mut addresses = Vec::new();
     // Pass the family to the resolver so a single-family query needn't wait for both.
     // SAFETY: The hints are zero-initialized and the host lives through getaddrinfo.
     // Each ai_family identifies the sockaddr layout, valid until freeaddrinfo.

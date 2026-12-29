@@ -153,8 +153,8 @@ async fn only_matching_replies_fill_the_active_query() {
     let hosts = query.await.unwrap();
     assert_eq!(hosts.len(), 1);
     assert_eq!(
-        hosts[&HostId::new(true, 1u8.into())][&Some(ip)].as_slice(),
-        &[local, other]
+        hosts[&HostId::new(true, 1u8.into())][&Some(ip)].addresses,
+        [local, other]
     );
     assert!(mdns.service.queries.lock().unwrap().is_empty());
     socket.send(index, ip, &send(id, name, 4)).await.unwrap();
@@ -300,7 +300,7 @@ async fn only_trusted_signed_and_unsigned_records_reach_the_query() {
         );
         if accepted {
             assert_eq!(
-                hosts[&HostId::new(false, 7u8.into())][&Some(ip)][0].addr(),
+                hosts[&HostId::new(false, 7u8.into())][&Some(ip)].addresses[0].addr(),
                 "192.168.2.4:443".parse().unwrap()
             );
         }
@@ -322,10 +322,12 @@ async fn only_trusted_signed_and_unsigned_records_reach_the_query() {
         .query("signed.dhttp.net:7", Duration::from_millis(300))
         .await
         .unwrap();
+    let result = &hosts[&HostId::new(false, 7u8.into())][&Some(ip)];
     assert_eq!(
-        hosts[&HostId::new(false, 7u8.into())][&Some(ip)][0].addr(),
+        result.addresses[0].addr(),
         "192.168.2.4:443".parse().unwrap()
     );
+    assert_eq!(result.expire_at, None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -391,13 +393,15 @@ fn stalled_send_returns_collected_answers_or_times_out() {
             _ = &mut partial => panic!("query returned early"),
             _ = tokio::task::yield_now() => {}
         }
-        let id = HostId::new(true, 1u8.into());
-        let results = HashMap::from([(id, AddrResult::new())]);
-        {
-            let mut pending = queries.lock().unwrap();
-            pending.values_mut().next().unwrap().hosts = results.clone();
-        }
-        assert_eq!(partial.await.unwrap().unwrap(), results);
+        let id = *queries.lock().unwrap().keys().next().unwrap();
+        let address = EndpointAddr::direct((ip, 443).into());
+        let record = E::new(true, 1u8.into(), None, [address]);
+        let packet =
+            Packet::answer_e_records(id, [("partial.local", std::slice::from_ref(&record))]);
+        mdns.service.on_reply(packet, ip, (ip, 5353).into());
+
+        let hosts = partial.await.unwrap().unwrap();
+        assert_eq!(hosts[&record.host_id()][&Some(ip)].addresses, [address]);
         assert!(queries.lock().unwrap().is_empty());
     });
 }

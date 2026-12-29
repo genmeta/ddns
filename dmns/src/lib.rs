@@ -7,7 +7,7 @@ mod socket;
 use std::{collections::HashMap, io, sync::Arc, time::Duration};
 
 use dbasis::{Endpoint, Family};
-use ddns::{AddrResult, HostId, Resolve};
+use ddns::{AddrByIp, HostId, Resolve};
 pub use name::MulticastNameExt;
 pub use service::MulticastNameService;
 
@@ -34,7 +34,7 @@ impl Resolve for MulticastNameService {
         servname: &str,
         family: Option<Family>,
         caller: Option<Arc<Endpoint>>,
-    ) -> io::Result<HashMap<HostId, AddrResult>> {
+    ) -> io::Result<HashMap<HostId, AddrByIp>> {
         if family.is_some() || caller.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

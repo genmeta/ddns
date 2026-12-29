@@ -180,7 +180,8 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
     assert_eq!(found.len(), 1);
     let result = &found[&HostId::new(true, alice.sequence())];
     assert_eq!(result.len(), 1);
-    assert_eq!(result[&None].as_slice(), &expected);
+    assert_eq!(result[&None].addresses, expected);
+    assert!(result[&None].expire_at.is_some());
     drop(other);
     assert!(
         service

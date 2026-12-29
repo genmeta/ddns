@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fmt, io};
+use std::{fmt, io};
 
 use bytes::BufMut;
 use dbasis::{
@@ -13,7 +13,7 @@ use nom::{
 };
 
 use super::FLAG_SIGNATURE;
-use crate::{Addresses, EndpointAddr, Family, HostId, VarInt};
+use crate::{EndpointAddr, Family, HostId, VarInt};
 
 const FLAG_PRIMARY: u8 = 0x40;
 const FLAG_CLUSTER: u8 = 0x20;
@@ -82,13 +82,11 @@ impl E {
         &self.addresses
     }
 
-    /// Take this host's matching addresses in order of first occurrence.
-    pub fn into_addresses(mut self, family: Option<Family>) -> Addresses {
-        let mut seen = HashSet::new();
-        self.addresses.retain(|addr| {
-            family.is_none_or(|family| addr.family() == family) && seen.insert(*addr)
-        });
-        Addresses::from_vec(self.addresses)
+    /// Keep matching addresses in record order, including duplicates.
+    pub fn filter(mut self, family: Option<Family>) -> Vec<EndpointAddr> {
+        self.addresses
+            .retain(|addr| family.is_none_or(|family| addr.family() == family));
+        self.addresses
     }
 }
 
