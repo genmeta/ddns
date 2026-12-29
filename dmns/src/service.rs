@@ -165,14 +165,26 @@ impl MulticastNameService {
             id: Some(id),
         };
         let packet = Packet::query(name, id).to_bytes()?;
-        guard
-            .collect(deadline, async {
-                tokio::join!(
-                    service.sock4.multicast_query(&packet),
-                    service.sock6.multicast_query(&packet)
-                )
-            })
-            .await
+        let send = async {
+            tokio::join!(
+                service.sock4.multicast_query(&packet),
+                service.sock6.multicast_query(&packet)
+            )
+        };
+        let Ok(sent) = time::timeout_at(deadline, send).await else {
+            // One interface may have received replies while another was still sending.
+            let hosts = guard.finish();
+            if hosts.is_empty() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            return Ok(hosts);
+        };
+        match sent {
+            (Ok(true), _) | (_, Ok(true)) => time::sleep_until(deadline).await,
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+            (Ok(false), Ok(false)) => return Err(io::ErrorKind::NotConnected.into()),
+        }
+        Ok(guard.finish())
     }
 
     /// Wake the detached receiver and release both sockets as it exits.
@@ -187,32 +199,19 @@ struct QueryGuard<'a> {
 }
 
 impl QueryGuard<'_> {
-    async fn collect(
-        mut self,
-        deadline: time::Instant,
-        send: impl Future<Output = (io::Result<bool>, io::Result<bool>)>,
-    ) -> io::Result<HashMap<HostId, AddrResult>> {
-        let sent = time::timeout_at(deadline, send).await;
-        match sent {
-            Ok((Ok(true), _) | (_, Ok(true))) => time::sleep_until(deadline).await,
-            Ok((Err(error), _) | (_, Err(error))) => return Err(error),
-            Ok((Ok(false), Ok(false))) => return Err(io::ErrorKind::NotConnected.into()),
-            Err(_) => {} // An interface that did send may already have collected answers.
-        }
-        let id = self.id.take().unwrap();
-        let query = self.service.queries.lock().unwrap().remove(&id).unwrap();
-        if sent.is_err() && query.hosts.is_empty() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        Ok(query.hosts)
+    fn finish(mut self) -> HashMap<HostId, AddrResult> {
+        self.release().unwrap().hosts
+    }
+
+    fn release(&mut self) -> Option<Query> {
+        let id = self.id.take()?;
+        self.service.queries.lock().unwrap().remove(&id)
     }
 }
 
 impl Drop for QueryGuard<'_> {
     fn drop(&mut self) {
-        if let Some(id) = self.id {
-            self.service.queries.lock().unwrap().remove(&id);
-        }
+        self.release();
     }
 }
 
