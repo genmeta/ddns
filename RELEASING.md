@@ -54,11 +54,12 @@ Pull requests and pushes to `main` check all enabled packages. From a clean
 checkout with the default crates.io registry, run the current checks locally.
 
 ```sh
-cargo +nightly fmt -p dyns -p dmns -- --check
-cargo +nightly clippy -p dyns -p dmns --all-targets -- -D warnings
-cargo +nightly test -p dyns -p dmns --all-targets
-cargo +nightly package -p dyns -p dmns
+rustup toolchain install nightly-2026-12-28 --profile minimal --component rustfmt,clippy
+cargo +nightly-2026-12-28 fmt -p dyns -p dmns -- --check
+cargo +nightly-2026-12-28 clippy -p dyns -p dmns --all-targets -- -D warnings
+cargo +nightly-2026-12-28 test -p dyns -p dmns --all-targets
+cargo +nightly-2026-12-28 package -p dyns -p dmns
 ```
 
 With local UDP multicast available, also run
-`cargo test -p dmns --test mdns --test internal -- --ignored --test-threads=1`.
+`cargo +nightly-2026-12-28 test -p dmns --test mdns --test internal -- --ignored --test-threads=1`.
