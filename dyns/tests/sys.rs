@@ -79,7 +79,7 @@ async fn dhttp_sequences_are_never_treated_as_system_ports() {
                 .await
                 .unwrap_err()
                 .kind(),
-            ErrorKind::NotFound,
+            ErrorKind::Unsupported,
             "{name}"
         );
     }
