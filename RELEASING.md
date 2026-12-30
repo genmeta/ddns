@@ -35,9 +35,14 @@ git push origin v0.12.0.0
 The workflow reads Cargo metadata at the tagged commit and checks each
 enabled package's exact version on crates.io. It skips existing versions,
 stops on registry errors and verifies all pending packages before uploading
-any. It publishes `dyns` before `dmns` and `doh3`. If everything is already
-published, the run finishes without requesting credentials. A rerun skips
-any versions already uploaded.
+any. It publishes `dyns` before `dmns` and `doh3`. If all versions are already
+published, the workflow skips crates.io authentication and uploads.
+
+Once all crates are published, the tag workflow creates a GitHub Release
+using the tag name as its title and the tag annotation as its release notes.
+If creation fails, rerun the workflow for the same tag. It skips published
+crates and leaves any existing GitHub Release unchanged. Manual previews
+never create releases.
 
 ## Credentials
 
