@@ -8,8 +8,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # The next nightly fails to compile asn1-rs 0.7.2 (E0308).
-  NIGHTLY_TOOLCHAIN: nightly-2026-12-28
 
 jobs:
   build:
@@ -35,10 +33,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install pinned Rust nightly with rustfmt
+      - name: Install Rust nightly with rustfmt
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
+          toolchain: nightly
           components: rustfmt
       - name: Run rustfmt
         run: cargo fmt --all -- --check
@@ -47,10 +45,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install pinned Rust nightly with Clippy
+      - name: Install Rust nightly with Clippy
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
+          toolchain: nightly
           components: clippy
       - name: Run clippy
         run: cargo clippy --all-targets -- -Dwarnings
@@ -59,10 +57,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install pinned Rust nightly
+      - name: Install Rust nightly
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
+          toolchain: nightly
       - name: Run doc
         run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
@@ -78,6 +76,6 @@ jobs:
       - name: Install msrv toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: 1.89.0
+          toolchain: 1.100.0
       - name: Build with msrv
         run: cargo build --release

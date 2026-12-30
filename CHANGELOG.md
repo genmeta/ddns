@@ -1,6 +1,30 @@
 # Changelog
 
-## dyns 0.11.0 - Unreleased
+## dyns 0.12.0 - Unreleased
+
+### Changed
+
+- The `ddns` library now re-exports types from `dbasis` 2.0.x and requires
+  Rust 1.100 or later.
+
+### Added
+
+- `DhttpNameExt::full_name` and `short_name` validate and normalize bare names,
+  shorthand and full DHTTP names to forms such as `alice.dhttp.net` and `alice~`.
+
+## dmns 0.3.0 - Unreleased
+
+### Changed
+
+- Use `dyns` 0.12.0 and `dbasis` 2.0.x. The minimum Rust version is 1.100.
+- The callback passed to `MulticastNameService::with` now takes
+  `(name, ifindex, ip)`. Use the interface index to distinguish identical
+  link-local addresses on different interfaces.
+- An interface's IPv6 link-local and unique-local addresses share one multicast
+  membership. A single reply can include E records for both addresses.
+  Direct link-local results carry the receiving interface's scope ID.
+
+## dyns 0.11.0 - 2026-12-29
 
 ### Changed
 
@@ -15,13 +39,12 @@
 - `DhttpNameExt::split_by_colon` recognizes suffixes on bracketed IPv6
   addresses and leaves bare IPv6 addresses intact.
 
-## dmns 0.2.0 - Unreleased
+## dmns 0.2.0 - 2026-12-29
 
 ### Changed
 
 - Use `MulticastNameService::with(answer, roots, provider)`. The callback
-  `answer(name, ifindex, ip)` receives the interface index before the local IP.
-  Return a complete E `ResourceRecord` with its multicast name and optional
+  returns a complete E `ResourceRecord` with its multicast name and optional
   credential, or `None` to stay silent.
 - Signed replies must pass verification against the supplied roots, application
   name and host identity. Unsigned replies remain valid discovery hints.
