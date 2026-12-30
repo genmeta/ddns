@@ -30,6 +30,24 @@ fn dhttp_names_require_a_valid_subdomain() {
 }
 
 #[test]
+fn full_and_short_names_preserve_all_labels() {
+    for name in ["alice.smith", "Alice.Smith~", "ALICE.Smith.DHTTP.NET"] {
+        assert_eq!(name.full_name().as_deref(), Some("alice.smith.dhttp.net"));
+        assert_eq!(name.short_name().as_deref(), Some("alice.smith~"));
+    }
+}
+
+#[test]
+fn full_and_short_names_require_a_concrete_host() {
+    for name in [
+        "", "~", "alice~~", "*.name", "a..b", "_user", "foo:1", "name.",
+    ] {
+        assert!(name.full_name().is_none(), "{name}");
+        assert!(name.short_name().is_none(), "{name}");
+    }
+}
+
+#[test]
 fn split_by_colon_does_not_validate_the_host() {
     assert_eq!("example.com".split_by_colon(), ("example.com", None));
     assert_eq!(
