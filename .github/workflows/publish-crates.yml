@@ -122,3 +122,29 @@ jobs:
               cargo publish -p "$name"
             fi
           done
+
+  release:
+    needs: [verify, publish]
+    # On a rerun, all crates may already exist even if the GitHub Release is missing.
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
+      !cancelled() && needs.verify.result == 'success' &&
+      (needs.publish.result == 'success' ||
+       (needs.publish.result == 'skipped' && needs.verify.outputs.packages == ''))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Skipping existing GitHub Release $GITHUB_REF_NAME"
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-from-tag
