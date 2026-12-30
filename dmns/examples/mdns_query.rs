@@ -32,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => Vec::new(),
     };
     let mdns = MulticastNameService::with(
-        |_, _| None,
+        |_, _, _| None,
         roots.into(),
         Arc::new(rustls::crypto::ring::default_provider()),
     )?;

@@ -36,7 +36,7 @@ pub(super) fn enable(socket: &Socket, family: Family) -> io::Result<()> {
 
 pub(super) fn prepare_join(
     udp: &UdpSocket,
-    members: &HashMap<u32, IpAddr>,
+    joined: &HashMap<u32, super::Membership>,
     ifindex: u32,
     ip: IpAddr,
 ) -> io::Result<()> {
@@ -48,7 +48,7 @@ pub(super) fn prepare_join(
         return Ok(());
     }
     // Without IP_PKTINFO, restrict delivery to the sole IPv4 member.
-    if !members.is_empty() && !members.contains_key(&ifindex) {
+    if !joined.is_empty() && !joined.contains_key(&ifindex) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "multiple IPv4 interfaces require CONFIG_LWIP_NETBUF_RECVINFO",
@@ -115,7 +115,7 @@ impl MdnsSocket {
             return Ok(None);
         };
         let ifindex = match source {
-            SocketAddr::V4(_) if !RECV_INFO => self.members.lock().unwrap().keys().next().copied(),
+            SocketAddr::V4(_) if !RECV_INFO => self.joined.lock().unwrap().keys().next().copied(),
             SocketAddr::V4(_)
                 if len == size_of::<Control>()
                     && control.header.cmsg_len as usize == len
@@ -138,7 +138,7 @@ impl MdnsSocket {
         dst: SocketAddr,
         packet: &[u8],
     ) -> io::Result<()> {
-        // lwIP ignores ancillary data on send. The members lock covers both calls.
+        // lwIP ignores ancillary data on send. The caller holds `joined` across both calls.
         let socket = SockRef::from(&self.udp);
         match ip {
             IpAddr::V4(ip) => socket.set_multicast_if_v4(&ip)?,

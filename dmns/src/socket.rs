@@ -25,9 +25,42 @@ const MULTICAST_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const MULTICAST_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
 pub(super) const MAX_PACKET_LEN: usize = 9000;
 
+// One multicast membership per interface, even when both IPv6 bindings answer.
+#[derive(Clone, Copy)]
+pub(super) enum Membership {
+    Single(IpAddr),
+    Double6 { lla: Ipv6Addr, ula: Ipv6Addr },
+}
+
+impl Membership {
+    pub(super) fn source(&self) -> IpAddr {
+        match *self {
+            Self::Single(ip) => ip,
+            Self::Double6 { lla, .. } => lla.into(),
+        }
+    }
+
+    fn pair_with(self, ip: IpAddr) -> Option<Self> {
+        let IpAddr::V6(next) = ip else { return None };
+        match self {
+            Self::Single(IpAddr::V6(lla)) | Self::Double6 { lla, .. }
+                if lla.is_unicast_link_local() && next.is_unique_local() =>
+            {
+                Some(Self::Double6 { lla, ula: next })
+            }
+            Self::Single(IpAddr::V6(ula)) | Self::Double6 { ula, .. }
+                if ula.is_unique_local() && next.is_unicast_link_local() =>
+            {
+                Some(Self::Double6 { lla: next, ula })
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct MdnsSocket {
     udp: UdpSocket,
-    pub(super) members: Mutex<HashMap<u32, IpAddr>>,
+    joined: Mutex<HashMap<u32, Membership>>,
     #[cfg(windows)]
     recv_msg: sys::RecvMsg,
 }
@@ -61,7 +94,7 @@ impl MdnsSocket {
         socket.bind(&bind.into())?;
         Ok(Self {
             udp: UdpSocket::from_std(socket.into())?,
-            members: Mutex::new(HashMap::new()),
+            joined: Mutex::new(HashMap::new()),
             #[cfg(windows)]
             recv_msg,
         })
@@ -74,27 +107,45 @@ impl MdnsSocket {
                 "mDNS requires an interface index and a local unicast IP",
             ));
         }
-        let mut members = self.members.lock().unwrap();
+        let mut joined = self.joined.lock().unwrap();
         #[cfg(target_os = "espidf")]
-        sys::prepare_join(&self.udp, &members, ifindex, ip)?;
-        // A link can disappear and return with the same index and address.
-        if let Some(&old) = members.get(&ifindex) {
-            self.leave(&mut members, ifindex, old)?;
+        sys::prepare_join(&self.udp, &joined, ifindex, ip)?;
+        if let Some(member) = joined.get_mut(&ifindex) {
+            if let Some(pair) = member.pair_with(ip) {
+                *member = pair;
+                return Ok(());
+            }
+            // Refresh a single membership even if a link returned with the same index.
+            self.leave_group(ifindex, member.source())?;
+            joined.remove(&ifindex);
         }
         self.membership(ifindex, ip, true)?;
-        members.insert(ifindex, ip);
+        joined.insert(ifindex, Membership::Single(ip));
         Ok(())
     }
 
-    pub(super) fn leave(
-        &self,
-        members: &mut HashMap<u32, IpAddr>,
-        ifindex: u32,
-        ip: IpAddr,
-    ) -> io::Result<()> {
-        if members.get(&ifindex) != Some(&ip) {
+    pub(super) fn leave(&self, ifindex: u32, ip: IpAddr) -> io::Result<()> {
+        let mut joined = self.joined.lock().unwrap();
+        let Some(member) = joined.get_mut(&ifindex) else {
             return Ok(());
+        };
+        match *member {
+            Membership::Double6 { lla, ula } if ip == lla => {
+                *member = Membership::Single(ula.into())
+            }
+            Membership::Double6 { lla, ula } if ip == ula => {
+                *member = Membership::Single(lla.into())
+            }
+            Membership::Single(bound) if ip == bound => {
+                self.leave_group(ifindex, ip)?;
+                joined.remove(&ifindex);
+            }
+            _ => {}
         }
+        Ok(())
+    }
+
+    fn leave_group(&self, ifindex: u32, ip: IpAddr) -> io::Result<()> {
         // The kernel may have dropped the membership when the interface went away.
         match self.membership(ifindex, ip, false) {
             Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => {}
@@ -102,7 +153,6 @@ impl MdnsSocket {
             Err(e) if matches!(e.raw_os_error(), Some(libc::ENODEV | libc::ENXIO)) => {}
             other => other?,
         }
-        members.remove(&ifindex);
         Ok(())
     }
 
@@ -136,7 +186,7 @@ impl MdnsSocket {
     pub(super) async fn receive(
         &self,
         buffer: &mut [u8],
-    ) -> io::Result<(u32, IpAddr, SocketAddr, Packet)> {
+    ) -> io::Result<(u32, Membership, SocketAddr, Packet)> {
         loop {
             let received = self
                 .udp
@@ -145,11 +195,11 @@ impl MdnsSocket {
             let Some((size, ifindex, source)) = received else {
                 continue;
             };
-            let Some(ip) = self.members.lock().unwrap().get(&ifindex).copied() else {
+            let Some(member) = self.joined.lock().unwrap().get(&ifindex).copied() else {
                 continue;
             };
             if let Ok(([], packet)) = be_packet(&buffer[..size], None) {
-                return Ok((ifindex, ip, source, packet));
+                return Ok((ifindex, member, source, packet));
             }
         }
     }
@@ -163,8 +213,8 @@ impl MdnsSocket {
             .async_io(Interest::WRITABLE, || {
                 // Check again after waiting for readiness. Serialize any per-socket
                 // multicast options with the nonblocking send, never across await.
-                let members = self.members.lock().unwrap();
-                if members.get(&ifindex) != Some(&ip) {
+                let joined = self.joined.lock().unwrap();
+                if joined.get(&ifindex).map(Membership::source) != Some(ip) {
                     return Err(io::ErrorKind::AddrNotAvailable.into());
                 }
                 self.send_msg(ifindex, ip, destination, packet)
@@ -173,10 +223,10 @@ impl MdnsSocket {
     }
 
     pub(super) async fn multicast_query(&self, packet: &[u8]) -> io::Result<bool> {
-        let members = self.members.lock().unwrap().clone();
+        let joined = self.joined.lock().unwrap().clone();
         let mut result = Ok(false);
-        for (ifindex, ip) in members {
-            match self.send(ifindex, ip, packet).await {
+        for (ifindex, member) in joined {
+            match self.send(ifindex, member.source(), packet).await {
                 Ok(()) => result = Ok(true),
                 Err(error) if !matches!(result, Ok(true)) => result = Err(error),
                 Err(_) => {}

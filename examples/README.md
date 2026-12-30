@@ -50,20 +50,23 @@ address family. The application manages later interface changes with
 `._dhttp.local`. Include the leading dot when setting `DHTTP_MDNS_SERVICE_DOMAIN`
 at build time.
 
-The address book receives a lowercase application name and the local IP of
-the interface that received the query. Return `None` to stay silent. This
-example uses a primary `Arc<Endpoint>` with certificate sequence 7 and a
-listener at `local_addr`.
+The callback receives the lowercase application name, receiving interface index
+and local IP. This example uses a prebuilt E `ResourceRecord` named `record` for
+a primary endpoint with certificate sequence 7 listening at `local_addr`.
 
 ```rust
 use std::time::Duration;
-use ddns::{EndpointAddr, HostId};
+use ddns::HostId;
 use dmns::MulticastNameService;
 
-let mdns = MulticastNameService::with(move |name, ip| {
-    (name == "alice.smith.dhttp.net" && ip == local_addr.ip())
-        .then(|| (endpoint.clone(), EndpointAddr::direct(local_addr)))
-})?;
+let mdns = MulticastNameService::with(
+    move |name, index, ip| {
+        (name == "alice.smith.dhttp.net" && index == ifindex && ip == local_addr.ip())
+            .then(|| record.clone())
+    },
+    roots,
+    provider,
+)?;
 mdns.join(ifindex, local_addr.ip())?;
 let hosts = mdns.query("alice.smith.dhttp.net:7", Duration::from_millis(500)).await?;
 let primary = hosts

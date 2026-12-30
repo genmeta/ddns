@@ -14,7 +14,7 @@ fn loopback() -> (u32, IpAddr) {
 async fn quit_and_drop_release_both_sockets_even_without_traffic() {
     for explicit in [true, false] {
         let mdns = MulticastNameService::with(
-            |_, _| None,
+            |_, _, _| None,
             Arc::from([]),
             Arc::new(rustls::crypto::ring::default_provider()),
         )
@@ -40,7 +40,7 @@ async fn quit_and_drop_release_both_sockets_even_without_traffic() {
 #[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
 async fn query_distinguishes_sequences_from_ports_before_sending() {
     let mdns = MulticastNameService::with(
-        |_, _| None,
+        |_, _, _| None,
         Arc::from([]),
         Arc::new(rustls::crypto::ring::default_provider()),
     )
@@ -73,7 +73,7 @@ async fn query_distinguishes_sequences_from_ports_before_sending() {
 #[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn query_ids_are_released_on_send_failure_cancellation_and_completion() {
     let mdns = MulticastNameService::with(
-        |_, _| None,
+        |_, _, _| None,
         Arc::from([]),
         Arc::new(rustls::crypto::ring::default_provider()),
     )
@@ -116,7 +116,7 @@ async fn query_ids_are_released_on_send_failure_cancellation_and_completion() {
 async fn only_matching_replies_fill_the_active_query() {
     let (index, ip) = loopback();
     let mdns = MulticastNameService::with(
-        |_, _| None,
+        |_, _, _| None,
         Arc::from([]),
         Arc::new(rustls::crypto::ring::default_provider()),
     )
@@ -177,12 +177,12 @@ async fn deduplicates_questions_and_ignores_retired_query_types() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let log = calls.clone();
     let mdns = MulticastNameService::with(
-        move |host, bound| {
+        move |host, ifindex, bound| {
             // Other tests can multicast on the same loopback interface.
             if !host.starts_with("dedup-") {
                 return None;
             }
-            log.lock().unwrap().push((host.to_owned(), bound));
+            log.lock().unwrap().push((host.to_owned(), ifindex, bound));
             Some(crate::support::answer(
                 &owner,
                 EndpointAddr::direct((bound, 8443).into()),
@@ -220,7 +220,7 @@ async fn deduplicates_questions_and_ignores_retired_query_types() {
     })
     .await
     .unwrap();
-    assert_eq!(*calls.lock().unwrap(), vec![(name.to_string(), ip)]);
+    assert_eq!(*calls.lock().unwrap(), vec![(name.to_string(), index, ip)]);
 }
 
 #[tokio::test]
@@ -260,7 +260,7 @@ async fn only_trusted_signed_and_unsigned_records_reach_the_query() {
     };
     let (index, ip) = loopback();
     let mdns = MulticastNameService::with(
-        |_, _| None,
+        |_, _, _| None,
         Arc::from([issuer.der().clone()]),
         Arc::new(rustls::crypto::ring::default_provider()),
     )
@@ -312,7 +312,7 @@ async fn only_trusted_signed_and_unsigned_records_reach_the_query() {
     // Round-trip the callback's signed record through the responder as well as the parser.
     let responder = signed(name, 7);
     let mdns = MulticastNameService::with(
-        move |host, _| (host == name).then(|| responder.clone()),
+        move |host, _, _| (host == name).then(|| responder.clone()),
         Arc::from([issuer.der().clone()]),
         Arc::new(rustls::crypto::ring::default_provider()),
     )
@@ -334,7 +334,7 @@ async fn only_trusted_signed_and_unsigned_records_reach_the_query() {
 #[cfg_attr(windows, ignore = "requires IPv4 multicast on loopback")]
 async fn sending_and_receiving_share_one_deadline() {
     let mdns = MulticastNameService::with(
-        |_, _| None,
+        |_, _, _| None,
         Arc::from([]),
         Arc::new(rustls::crypto::ring::default_provider()),
     )
@@ -364,7 +364,7 @@ fn stalled_send_returns_collected_answers_or_times_out() {
     let mdns = {
         let _entered = network.enter();
         MulticastNameService::with(
-            |_, _| None,
+            |_, _, _| None,
             Arc::from([]),
             Arc::new(rustls::crypto::ring::default_provider()),
         )
@@ -398,7 +398,8 @@ fn stalled_send_returns_collected_answers_or_times_out() {
         let record = E::new(true, 1u8.into(), None, [address]);
         let packet =
             Packet::answer_e_records(id, [("partial.local", std::slice::from_ref(&record))]);
-        mdns.service.on_reply(packet, ip, (ip, 5353).into());
+        mdns.service
+            .on_reply(packet, index, Membership::Single(ip), (ip, 5353).into());
 
         let hosts = partial.await.unwrap().unwrap();
         assert_eq!(hosts[&record.host_id()][&Some(ip)].addresses, [address]);

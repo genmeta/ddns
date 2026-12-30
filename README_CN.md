@@ -115,7 +115,7 @@ use dmns::MulticastNameService;
 use doh3::Doh3;
 
 let servname = "alice.smith.dhttp.net";
-let mdns = MulticastNameService::with(|_, _| None, roots, provider)?;
+let mdns = MulticastNameService::with(|_, _, _| None, roots, provider)?;
 mdns.join(ifindex, ip)?;
 let lan = mdns.resolve(servname, None, None).await?;
 
@@ -138,15 +138,18 @@ H3 查询成功但无匹配项时返回空集合，超时返回 `TimedOut`，
 报文损坏或全部签名验证失败返回 `InvalidData`。
 
 `MulticastNameService` 的所有网卡共享一个 IPv4 和一个 IPv6 套接字。应用在网卡上线或地址变化时调用
-`join(ifindex, ip)`，地址移除时调用 `leave(ifindex, ip)`。每张网卡每个地址族保留一个本地 IP，
-迟到的旧 IP 退出事件不影响新地址。ESP-IDF 使用多张 IPv4 网卡须启用
+`join(ifindex, ip)`，地址移除时调用 `leave(ifindex, ip)`。每张网卡可登记一个 IPv4 地址，
+还可同时登记一个 IPv6 链路本地地址（LLA）和一个唯一本地地址（ULA）。这两个 IPv6 地址
+共用一次组播入组，可独立移除。迟到的旧 IP 退出事件不影响新地址。ESP-IDF 使用多张 IPv4 网卡须启用
 `CONFIG_LWIP_NETBUF_RECVINFO=y`。lwIP 上的 IPv6 应答需要源地址带有作用域索引。
 
 `resolve` 的 `family` 与 `caller` 都必须传 `None`，发送与收集共用 300 毫秒。
 `query(name, timeout)` 可指定总时长。成功发送后没有匹配应答就返回空表。
 调用 `quit()` 或释放实例即可停止监听。
 
-收到 `alice.smith._dhttp.local` 时，应答闭包接收 `alice.smith.dhttp.net` 和入接口的本地 IP。
+收到 `alice.smith._dhttp.local` 时，应答闭包 `answer(name, ifindex, ip)` 依次接收
+`alice.smith.dhttp.net`、入接口索引和本地 IP。接口索引可区分不同链路上相同的 LLA。
+LLA 和 ULA 共存时，服务为每个地址调用一次闭包，将返回的记录合并到一个应答包中。
 返回包含最终组播名称及可选签名的 E 记录 `ResourceRecord`，或返回 `None` 保持静默。
 接收端用传入的根证书和 provider 验证签名与身份后再提取地址。无签名记录仍可用于发现。
 

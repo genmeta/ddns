@@ -2,6 +2,31 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/socket.rs"));
 
 #[cfg(all(unix, not(target_os = "espidf")))]
 #[tokio::test]
+async fn replacing_each_ipv6_address_preserves_the_other_binding() {
+    let index = crate::support::index(Ipv6Addr::LOCALHOST.into());
+    let socket = MdnsSocket::bind(Family::V6).unwrap();
+    let lla = "fe80::1".parse().unwrap();
+    let ula = "fd00::1".parse().unwrap();
+    let new_lla = "fe80::2".parse().unwrap();
+    let new_ula = "fd00::2".parse().unwrap();
+    let source = || socket.joined.lock().unwrap()[&index].source();
+
+    // Only the interface needs to exist for IPv6 group membership.
+    socket.join(index, ula).unwrap();
+    socket.join(index, lla).unwrap();
+    socket.join(index, new_lla).unwrap();
+    socket.leave(index, lla).unwrap();
+    socket.join(index, new_ula).unwrap();
+    socket.leave(index, ula).unwrap();
+    assert_eq!(source(), new_lla);
+    socket.leave(index, new_lla).unwrap();
+    assert_eq!(source(), new_ula);
+    socket.leave(index, new_ula).unwrap();
+    assert!(!socket.multicast_query(&[]).await.unwrap());
+}
+
+#[cfg(all(unix, not(target_os = "espidf")))]
+#[tokio::test]
 async fn ipv6_receive_skips_truncated_and_malformed_datagrams() {
     use tokio::time::{Duration, timeout};
 
@@ -13,7 +38,7 @@ async fn ipv6_receive_skips_truncated_and_malformed_datagrams() {
     sys::enable(&socket2::SockRef::from(&udp), Family::V6).unwrap();
     let socket = MdnsSocket {
         udp,
-        members: Mutex::default(),
+        joined: Mutex::default(),
     };
     socket.join(index, ip).unwrap();
 
@@ -30,12 +55,10 @@ async fn ipv6_receive_skips_truncated_and_malformed_datagrams() {
             .await
             .unwrap()
             .unwrap();
-    assert_eq!((received, bound, source), (index, ip, addr));
+    assert_eq!((received, bound.source(), source), (index, ip, addr));
     assert_eq!(packet.id(), 2);
 
-    socket
-        .leave(&mut socket.members.lock().unwrap(), index, ip)
-        .unwrap();
+    socket.leave(index, ip).unwrap();
     assert_eq!(
         socket.send(index, ip, &valid).await.unwrap_err().kind(),
         io::ErrorKind::AddrNotAvailable
@@ -76,8 +99,8 @@ async fn one_ipv4_socket_routes_each_multicast_copy_to_its_own_member() {
         while received.len() < 2 {
             let (index, bound, source, answer) = socket.receive(&mut buffer).await.unwrap();
             if answer.id() == 1234 {
-                assert_eq!(source.ip(), bound);
-                received.insert(index, bound);
+                assert_eq!(source.ip(), bound.source());
+                received.insert(index, bound.source());
             }
         }
         received
@@ -85,9 +108,7 @@ async fn one_ipv4_socket_routes_each_multicast_copy_to_its_own_member() {
     .await
     .unwrap();
     assert_eq!(received, HashMap::from([(lo, local), (en, lan)]));
-    socket
-        .leave(&mut socket.members.lock().unwrap(), en, lan)
-        .unwrap();
+    socket.leave(en, lan).unwrap();
     assert_eq!(
         socket.send(en, lan, &packet).await.unwrap_err().kind(),
         io::ErrorKind::AddrNotAvailable
