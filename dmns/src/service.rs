@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use dbasis::{Family, VarInt};
+use dbasis::{AddrFamily, Family, VarInt};
 use ddns::{
     AddrByIp, AddrResult, DhttpNameExt, HostId,
     io::{Class, Packet, QueryClass, QueryType, RData, ResourceRecord},
@@ -21,11 +21,11 @@ use x509_parser::{
 
 use super::{
     DHTTP_MDNS_SERVICE_DOMAIN, MdnsBindError, MulticastNameExt,
-    socket::{MAX_PACKET_LEN, MdnsSocket},
+    socket::{MAX_PACKET_LEN, MdnsSocket, Membership},
 };
 
 const MAX_QUERIES: usize = 32;
-type Answer = dyn Fn(&str, IpAddr) -> Option<ResourceRecord> + Send + Sync;
+type Answer = dyn Fn(&str, u32, IpAddr) -> Option<ResourceRecord> + Send + Sync;
 
 struct Query {
     name: Arc<str>,
@@ -49,11 +49,12 @@ pub struct MulticastNameService {
 }
 
 impl MulticastNameService {
-    /// Answer with a complete E record for the application name and receiving interface's
-    /// local IP, or return None to stay silent. Credentials are preserved on the wire.
+    /// Call `answer(name, ifindex, ip)` with the application name, receiving interface
+    /// index and local IP. Return a complete E record or None to stay silent.
+    /// Credentials are preserved on the wire.
     /// Signed replies must verify against the supplied trust roots and provider.
     pub fn with(
-        answer: impl Fn(&str, IpAddr) -> Option<ResourceRecord> + Send + Sync + 'static,
+        answer: impl Fn(&str, u32, IpAddr) -> Option<ResourceRecord> + Send + Sync + 'static,
         roots: Arc<[CertificateDer<'static>]>,
         provider: Arc<CryptoProvider>,
     ) -> Result<Self, MdnsBindError> {
@@ -88,7 +89,8 @@ impl MulticastNameService {
         Ok(Self { service, shutdown })
     }
 
-    /// Join or refresh one local IP per interface and family.
+    /// Join or refresh a local address. An IPv6 LLA and ULA share one group
+    /// membership on the same interface and can be removed independently.
     /// Multiple IPv4 interfaces on ESP-IDF require `CONFIG_LWIP_NETBUF_RECVINFO`.
     pub fn join(&self, ifindex: u32, ip: IpAddr) -> io::Result<()> {
         match ip {
@@ -99,12 +101,10 @@ impl MulticastNameService {
 
     /// Leave only the matching membership. Ignore late removals for an old IP.
     pub fn leave(&self, ifindex: u32, ip: IpAddr) -> io::Result<()> {
-        let socket = match ip {
-            IpAddr::V4(_) => &self.service.sock4,
-            IpAddr::V6(_) => &self.service.sock6,
-        };
-        let mut members = socket.members.lock().unwrap();
-        socket.leave(&mut members, ifindex, ip)
+        match ip {
+            IpAddr::V4(_) => self.service.sock4.leave(ifindex, ip),
+            IpAddr::V6(_) => self.service.sock6.leave(ifindex, ip),
+        }
     }
 
     /// Send once per joined interface and collect replies within one shared deadline.
@@ -254,7 +254,7 @@ impl Service {
                 result = self.sock4.receive(&mut buf4) => (&self.sock4, result),
                 result = self.sock6.receive(&mut buf6) => (&self.sock6, result),
             };
-            let (ifindex, ip, source, packet) = match received {
+            let (ifindex, member, source, packet) = match received {
                 Ok(message) => message,
                 Err(error) => {
                     tracing::warn!(%error, "mDNS receive failed");
@@ -271,11 +271,15 @@ impl Service {
                 }
             };
             if packet.is_response() {
-                self.on_reply(packet, ip, source);
+                self.on_reply(packet, ifindex, member, source);
                 continue;
             }
 
-            let answers = self.on_query(&packet, ip);
+            let ip = member.source();
+            let mut answers = self.on_query(&packet, ifindex, ip);
+            if let Membership::Double6 { ula, .. } = member {
+                answers.extend(self.on_query(&packet, ifindex, ula.into()));
+            }
             if answers.is_empty() {
                 continue;
             }
@@ -289,7 +293,7 @@ impl Service {
         }
     }
 
-    fn on_reply(&self, packet: Packet, ip: IpAddr, source: SocketAddr) {
+    fn on_reply(&self, packet: Packet, ifindex: u32, member: Membership, source: SocketAddr) {
         let id = packet.id();
         let Some((name, sequence)) = self
             .queries
@@ -300,7 +304,8 @@ impl Service {
         else {
             return;
         };
-        let family = if ip.is_ipv4() { Family::V4 } else { Family::V6 };
+        let local_ip = member.source();
+        let family = local_ip.family();
         for rr in packet.answers {
             let RData::E(record) = &rr.data else { continue };
             if rr.cls != Class::IN
@@ -318,6 +323,14 @@ impl Service {
             };
             let host = record.host_id();
             let mut addresses = record.filter(Some(family));
+            if let Membership::Single(IpAddr::V6(local)) = member {
+                // An answer for the other scope must not replace a usable result.
+                addresses.retain(|peer| match peer.addr().ip() {
+                    IpAddr::V6(ip) if ip.is_unique_local() => local.is_unique_local(),
+                    IpAddr::V6(ip) if ip.is_unicast_link_local() => local.is_unicast_link_local(),
+                    _ => true,
+                });
+            }
             if addresses.is_empty() {
                 continue;
             }
@@ -335,19 +348,58 @@ impl Service {
             if !Arc::ptr_eq(&query.name, &name) {
                 break;
             }
-            let result = AddrResult {
-                addresses,
-                expire_at: None,
-            };
-            query
-                .hosts
-                .entry(host)
-                .or_default()
-                .insert(Some(ip), result);
+            let bindings = query.hosts.entry(host).or_default();
+            if let Membership::Double6 { ula, .. } = member {
+                let sites: Vec<_> = addresses
+                    .extract_if(
+                        ..,
+                        |addr| matches!(addr.addr().ip(), IpAddr::V6(ip) if ip.is_unique_local()),
+                    )
+                    .collect();
+                if !sites.is_empty() {
+                    bindings.insert(
+                        Some(ula.into()),
+                        AddrResult {
+                            addresses: sites,
+                            expire_at: None,
+                        },
+                    );
+                }
+            }
+            if addresses.is_empty() {
+                continue;
+            }
+            // Zone identifiers are local. Assign them only after verifying the wire record.
+            if let IpAddr::V6(ip) = local_ip
+                && ip.is_unicast_link_local()
+            {
+                for addr in &mut addresses {
+                    if let ddns::EndpointAddr::Direct {
+                        addr: SocketAddr::V6(peer),
+                    } = addr
+                        && peer.ip().is_unicast_link_local()
+                    {
+                        peer.set_scope_id(ifindex);
+                    }
+                }
+                // The same local IP may be joined on another link.
+                if let Some(previous) = bindings.get(&Some(local_ip)) {
+                    addresses.extend(previous.addresses.iter().copied().filter(|ep| {
+                        matches!(ep.addr(), SocketAddr::V6(a) if a.ip().is_unicast_link_local() && a.scope_id() != ifindex)
+                    }));
+                }
+            }
+            bindings.insert(
+                Some(local_ip),
+                AddrResult {
+                    addresses,
+                    expire_at: None,
+                },
+            );
         }
     }
 
-    fn on_query(&self, packet: &Packet, from_ip: IpAddr) -> Vec<ResourceRecord> {
+    fn on_query(&self, packet: &Packet, ifindex: u32, from_ip: IpAddr) -> Vec<ResourceRecord> {
         let mut seen = HashSet::new();
         let mut answers = Vec::new();
         for question in &packet.questions {
@@ -362,7 +414,7 @@ impl Service {
             let name = question.name().trim_end_matches('.');
             if let Some(host) = name.domain_name()
                 && seen.insert(host.clone())
-                && let Some(rr) = (self.answer)(&host, from_ip)
+                && let Some(rr) = (self.answer)(&host, ifindex, from_ip)
                 && rr.name.equal(name)
                 && rr.cls == Class::IN
                 && let RData::E(record) = &rr.data

@@ -107,7 +107,7 @@ use dmns::MulticastNameService;
 use doh3::Doh3;
 
 let servname = "alice.smith.dhttp.net";
-let mdns = MulticastNameService::with(|_, _| None, roots, provider)?;
+let mdns = MulticastNameService::with(|_, _, _| None, roots, provider)?;
 mdns.join(ifindex, ip)?;
 let lan = mdns.resolve(servname, None, None).await?;
 
@@ -135,8 +135,10 @@ every signature return `InvalidData`.
 
 `MulticastNameService` shares one IPv4 and one IPv6 socket across all interfaces. The application
 calls `join(ifindex, ip)` on link up or address change and `leave(ifindex, ip)`
-on removal. Each interface has one local IP per family. A late `leave` for the old
-IP leaves the new one active. On ESP-IDF, multiple IPv4 interfaces require
+on removal. An interface can register one IPv4 address and both an IPv6 link-local
+address (LLA) and a unique local address (ULA). The two IPv6 addresses share one
+multicast membership and can leave independently. A late `leave` for an old IP
+leaves its replacement active. On ESP-IDF, multiple IPv4 interfaces require
 `CONFIG_LWIP_NETBUF_RECVINFO=y`. IPv6 replies need a source scope ID on lwIP.
 
 Pass `None` for both family and caller to query all joined interfaces.
@@ -145,8 +147,12 @@ Use `query(name, timeout)` to choose a different total duration. A completed
 send with no matching replies yields an empty map. Call `quit()` or drop the
 service to stop listening.
 
-The callback receives the lowercase application name and local interface IP.
+The callback `answer(name, ifindex, ip)` receives the lowercase application name,
+the receiving interface index and its local IP. The index distinguishes identical
+link-local addresses on different links.
 For example, `alice.smith._dhttp.local` maps to `alice.smith.dhttp.net`.
+With both an LLA and a ULA, the service calls the callback once per address and
+sends the records in one reply.
 Return an E `ResourceRecord` with its final multicast name and optional
 credential, or `None` for silence. The receiver verifies signed records against
 the supplied roots and provider before accepting their addresses and host IDs.

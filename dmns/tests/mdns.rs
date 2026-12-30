@@ -16,7 +16,7 @@ use support::{index, owner};
 fn binding_requires_a_runtime() {
     assert!(matches!(
         MulticastNameService::with(
-            |_, _| None,
+            |_, _, _| None,
             Arc::from([]),
             Arc::new(rustls::crypto::ring::default_provider())
         ),
@@ -28,7 +28,7 @@ fn binding_requires_a_runtime() {
 #[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
 async fn no_members_and_invalid_members_do_not_send_queries() {
     let mdns = MulticastNameService::with(
-        |_, _| None,
+        |_, _, _| None,
         Arc::from([]),
         Arc::new(rustls::crypto::ring::default_provider()),
     )
@@ -64,7 +64,7 @@ async fn only_a_matching_leave_removes_the_refreshed_membership() {
     let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let lo = index(ip);
     let mdns = MulticastNameService::with(
-        |_, _| None,
+        |_, _, _| None,
         Arc::from([]),
         Arc::new(rustls::crypto::ring::default_provider()),
     )
@@ -96,7 +96,7 @@ async fn shared_sockets_collect_both_families_and_leave_independently() {
     let name = "dual.dhttp.net";
     let endpoint = owner(name, "7:test", vec![ClientAuth, ServerAuth]);
     let mdns = MulticastNameService::with(
-        move |host, ip| {
+        move |host, _, ip| {
             (host == name).then(|| crate::support::answer(&endpoint, if ip == v4 { a } else { b }))
         },
         Arc::from([]),
@@ -145,7 +145,7 @@ async fn callback_reflects_updates_and_withdrawal_on_loopback() {
     let endpoint = owner("alice.dhttp.net", "7:test", vec![ClientAuth]);
     let ip = Ipv4Addr::LOCALHOST.into();
     let mdns = MulticastNameService::with(
-        move |host, bound| {
+        move |host, _, bound| {
             if host != "alice.dhttp.net" || bound != ip {
                 return None;
             }
@@ -196,7 +196,7 @@ async fn same_name_collects_replies_from_multiple_hosts() {
             vec![ClientAuth, ServerAuth],
         );
         let mdns = MulticastNameService::with(
-            move |host, _| (host == name).then(|| crate::support::answer(&endpoint, address)),
+            move |host, _, _| (host == name).then(|| crate::support::answer(&endpoint, address)),
             Arc::from([]),
             Arc::new(rustls::crypto::ring::default_provider()),
         )
@@ -227,7 +227,7 @@ async fn repeated_host_replies_keep_one_complete_address_list() {
         let address = EndpointAddr::direct((ip, port).into());
         let endpoint = owner(name, "1:test", vec![ClientAuth, ServerAuth]);
         let mdns = MulticastNameService::with(
-            move |host, _| (host == name).then(|| crate::support::answer(&endpoint, address)),
+            move |host, _, _| (host == name).then(|| crate::support::answer(&endpoint, address)),
             Arc::from([]),
             Arc::new(rustls::crypto::ring::default_provider()),
         )
@@ -247,7 +247,7 @@ async fn repeated_host_replies_keep_one_complete_address_list() {
 #[cfg_attr(windows, ignore = "requires permission to bind mDNS UDP sockets")]
 async fn rejects_explicit_family_identity_and_invalid_names_before_sending() {
     let mdns = MulticastNameService::with(
-        |_, _| None,
+        |_, _, _| None,
         Arc::from([]),
         Arc::new(rustls::crypto::ring::default_provider()),
     )
@@ -278,6 +278,66 @@ async fn rejects_explicit_family_identity_and_invalid_names_before_sending() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires fe80::1 on lo0"]
+async fn ula_and_link_local_share_one_membership_and_leave_independently() {
+    let lla: IpAddr = "fe80::1".parse().unwrap();
+    let ula: IpAddr = "fd00::1".parse().unwrap();
+    let lo = index(lla);
+    let name = "dual6.dhttp.net";
+    let owner = owner(name, "7:test", vec![ClientAuth, ServerAuth]);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let log = calls.clone();
+    let mdns = MulticastNameService::with(
+        move |host, ifindex, ip| {
+            if host != name {
+                return None;
+            }
+            log.lock().unwrap().push((ifindex, ip));
+            let port = if ip == lla { 443 } else { 8443 };
+            Some(support::answer(
+                &owner,
+                EndpointAddr::direct((ip, port).into()),
+            ))
+        },
+        Arc::from([]),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )
+    .unwrap();
+    let id = HostId::new(true, 7u8.into());
+    let link_only = MulticastNameService::with(
+        |_, _, _| None,
+        Arc::from([]),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )
+    .unwrap();
+    link_only.join(lo, lla).unwrap();
+    let scoped = EndpointAddr::direct(format!("[fe80::1%{lo}]:443").parse().unwrap());
+    let window = Duration::from_millis(100);
+    for (first, second) in [(ula, lla), (lla, ula)] {
+        mdns.join(lo, first).unwrap();
+        mdns.join(lo, second).unwrap();
+        calls.lock().unwrap().clear();
+        let hosts = mdns.query(name, window).await.unwrap();
+        assert_eq!(*calls.lock().unwrap(), [(lo, lla), (lo, ula)]);
+        let bindings = &hosts[&id];
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings[&Some(lla)].addresses, [scoped]);
+        assert_eq!(
+            bindings[&Some(ula)].addresses,
+            [EndpointAddr::direct((ula, 8443).into())]
+        );
+        let hosts = link_only.query(name, window).await.unwrap();
+        assert_eq!(hosts[&id][&Some(lla)].addresses, [scoped]);
+        mdns.leave(lo, ula).unwrap();
+        let hosts = mdns.query(name, window).await.unwrap();
+        assert_eq!(hosts[&id].len(), 1);
+        assert_eq!(hosts[&id][&Some(lla)].addresses, [scoped]);
+        mdns.leave(lo, lla).unwrap();
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires IPv6 multicast on loopback"]
 async fn ipv6_lookup_uses_the_interface_for_the_supplied_address() {
@@ -285,7 +345,7 @@ async fn ipv6_lookup_uses_the_interface_for_the_supplied_address() {
     let expected = "[2001:db8::1]:9443".parse().unwrap();
     let endpoint = owner("printer.local", "0:test", vec![ClientAuth, ServerAuth]);
     let mdns = MulticastNameService::with(
-        move |name, bound| {
+        move |name, _, bound| {
             (name == "printer.local" && bound == ip)
                 .then(|| crate::support::answer(&endpoint, expected))
         },
@@ -311,7 +371,7 @@ async fn rejoin_replaces_the_local_ip_and_ignores_a_delayed_leave() {
     let expected = "[::1]:8443".parse().unwrap();
     let endpoint = owner("changed.local", "1:test", vec![ClientAuth, ServerAuth]);
     let mdns = MulticastNameService::with(
-        move |host, bound| {
+        move |host, _, bound| {
             (host == "changed.local" && bound == new)
                 .then(|| crate::support::answer(&endpoint, expected))
         },
@@ -337,7 +397,7 @@ async fn concurrent_queries_send_once_and_collect_until_their_own_deadlines() {
     let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let endpoint = owner("reply.local", "3:test", vec![ClientAuth, ServerAuth]);
     let mdns = MulticastNameService::with(
-        move |name, bound| {
+        move |name, _, bound| {
             if name != "reply.local" && name != "silent.local" {
                 return None;
             }

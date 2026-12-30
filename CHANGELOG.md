@@ -20,7 +20,8 @@
 ### Changed
 
 - Use `MulticastNameService::with(answer, roots, provider)`. The callback
-  returns a complete E `ResourceRecord` with its multicast name and optional
+  `answer(name, ifindex, ip)` receives the interface index before the local IP.
+  Return a complete E `ResourceRecord` with its multicast name and optional
   credential, or `None` to stay silent.
 - Signed replies must pass verification against the supplied roots, application
   name and host identity. Unsigned replies remain valid discovery hints.
