@@ -7,7 +7,7 @@
   <a href="https://crates.io/crates/dyns"><img src="https://img.shields.io/crates/v/dyns?label=crates.io" alt="Crates.io"></a>
   <a href="https://www.apache.org/licenses/LICENSE-2.0"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
   <a href="https://docs.dhttp.net/zh/docs/protocol/ddns"><img src="https://img.shields.io/badge/docs-dhttp.net-ff9900.svg" alt="Documentation"></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.88%2B-dea584.svg" alt="Rust"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.100%2B-dea584.svg" alt="Rust"></a>
 </p>
 
 [English](README.md) | **简体中文**
@@ -97,7 +97,7 @@ E 记录提供候选地址，实际可达性仍由连接层验证；[DQuic](http
 
 ## DNS 解析
 
-三个包独立发版。`dyns` 和 `dmns` 共用 `dbasis` 1.0.0 的端点与地址类型。
+三个包独立发版。`dyns` 和 `dmns` 共用 `dbasis` 2.0.x 的端点与地址类型。
 下文的 HTTP/3 示例依赖仍待适配的 `doh3`。
 
 | Rust 库 | Cargo 包 | 对外能力 |

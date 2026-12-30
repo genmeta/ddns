@@ -5,18 +5,18 @@ default-members = ["dyns", "dmns"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/genmeta/ddns"
 readme = "README.md"
 categories = ["network-programming", "asynchronous"]
 
 [workspace.dependencies]
-ddns = { package = "dyns", path = "dyns", version = "0.11.0" }
+ddns = { package = "dyns", path = "dyns", version = "0.12.0" }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 nom = "8"
-dbasis = "1.0.0"
+dbasis = "2.0.*"
 qtls = { version = "0.3", features = ["ocsp-must-staple"] }
 rcgen = "0.14"
 rustls = { package = "qrustls", version = "=0.23.46", default-features = false, features = ["std"] }

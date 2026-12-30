@@ -9,7 +9,7 @@
   <a href="https://github.com/genmeta/ddns/actions/workflows/publish-crates.yml"><img src="https://img.shields.io/github/actions/workflow/status/genmeta/ddns/publish-crates.yml?label=CI" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
   <a href="https://docs.dhttp.net/en/docs/protocol/ddns"><img src="https://img.shields.io/badge/docs-dhttp.net-ff9900.svg" alt="Documentation"></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.88%2B-dea584.svg" alt="Rust"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.100%2B-dea584.svg" alt="Rust"></a>
 </p>
 
 **English** | [简体中文](README_CN.md)
@@ -87,7 +87,7 @@ For convenience, `.dhttp.net` can be replaced with `~`. For example:
 
 ## DNS Resolution
 
-Each package has its own release cycle. `dyns` and `dmns` use `dbasis` 1.0.0
+Each package has its own release cycle. `dyns` and `dmns` use `dbasis` 2.0.x
 for endpoint identities and addresses. The HTTP/3 examples below depend on
 the pending `doh3` migration.
 
