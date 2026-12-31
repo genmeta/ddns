@@ -3,8 +3,8 @@ use std::io;
 use ddns::DhttpNameExt;
 use url::Url;
 
-pub(crate) mod lookup;
 pub(crate) mod publish;
+pub(crate) mod resolve;
 pub(crate) mod util;
 
 /// A DDNS origin. The application initializes dhttp once. Each operation supplies its own identity.
