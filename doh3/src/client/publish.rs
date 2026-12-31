@@ -12,7 +12,7 @@ use dhttp::{AsClient, HeaderValue};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-use super::{Doh3, service::request_error};
+use super::{H3NameService, service::request_error};
 use crate::{CONTENT_TYPE, DNS_PACKET_LIMIT, LEASE, PUBLISH, TTL, read_body_limited};
 
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,7 +29,7 @@ pub enum EncodeAuthorityError {
     SecondaryAuthority,
 }
 
-impl Publish for Doh3 {
+impl Publish for H3NameService {
     async fn publish(
         &self,
         addrs: Vec<EndpointAddr>,
@@ -62,7 +62,7 @@ impl Publish for Doh3 {
     }
 }
 
-impl Doh3 {
+impl H3NameService {
     fn publish_request(
         &self,
         addrs: Vec<EndpointAddr>,

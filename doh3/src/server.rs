@@ -15,22 +15,22 @@ use tokio::time::sleep;
 use crate::{LOOKUP, PUBLISH, TTL};
 
 /// An in-memory authority for signed E records. Each mounted server owns its leases.
-pub struct Server {
+pub struct NameServer {
     /// Trust anchors for publications, independent of the H3 transport roots.
-    pub publisher_roots: Vec<CertificateDer<'static>>,
+    pub root_certs: Vec<CertificateDer<'static>>,
     pub(crate) names: Mutex<HashMap<String, RecordSet>>,
 }
 
-impl Default for Server {
+impl Default for NameServer {
     fn default() -> Self {
         Self {
-            publisher_roots: vec![CertificateDer::from(dhttp::DHTTP_ROOT_CA_DER)],
+            root_certs: vec![CertificateDer::from(dhttp::DHTTP_ROOT_CA_DER)],
             names: Mutex::default(),
         }
     }
 }
 
-impl Server {
+impl NameServer {
     /// Install both handlers on the application's router on a running Tokio runtime.
     /// The application owns the endpoint, listener and socket bindings.
     pub fn mount(self, router: &mut Router) -> dhttp::Result<()> {

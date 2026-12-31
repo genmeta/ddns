@@ -6,7 +6,7 @@ use std::{
 
 use ddns::{EndpointAddr, Family, HostId, Publish, Resolve, io::be_packet};
 use dhttp::{ArcH3Endpoint, AsClient, AsServer, Router, Scope, StatusCode};
-use doh3::{Doh3, Server};
+use doh3::{H3NameService, NameServer};
 use dquic::Dock;
 use http::header::{CACHE_CONTROL, DATE, EXPIRES, LAST_MODIFIED};
 use httpdate::parse_http_date;
@@ -51,8 +51,8 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
     let alice = credentials::load(&root, "alice", ALICE);
     let bob = credentials::load(&root, "bob", BOB);
     let renewed = credentials::load(&root, "renewed", ALICE);
-    let mut server = Server::default();
-    server.publisher_roots = roots.clone();
+    let mut server = NameServer::default();
+    server.root_certs = roots.clone();
     let mut router = Router::default();
     server.mount(&mut router).unwrap();
     origin.serve(router);
@@ -60,7 +60,7 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
 
     // No manual resolver entry. The HTTP origin goes through SystemDns.
     let url = format!("https://localhost:{}", address.port());
-    let mut service = Doh3::with_server(&url).unwrap();
+    let mut service = H3NameService::with_server(&url).unwrap();
     let expected = [
         EndpointAddr::direct("192.0.2.10:4433".parse().unwrap()),
         EndpointAddr::direct("192.0.2.11:4433".parse().unwrap()),
@@ -77,7 +77,7 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
         service.resolve(ALICE, None, None).await.unwrap_err().kind(),
         ErrorKind::InvalidData
     );
-    service.publisher_roots = roots.clone();
+    service.root_certs = roots.clone();
     let found = service
         .resolve("ALICE.DHTTP.NET.:1", Some(Family::V4), None)
         .await

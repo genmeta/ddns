@@ -94,7 +94,7 @@ for endpoint identities and addresses.
 | --- | --- | --- |
 | `ddns` | `dyns` | `E`, `io::Packet`, `Resolve`, `Publish` and address selection |
 | `dmns` | `dmns` | `MulticastNameService::with(answer, roots, provider)` resolves and answers local queries |
-| `doh3` | `doh3` | `Doh3::with_server(url)` resolves and publishes signed records. `Server::mount` serves them from memory over HTTP/3 |
+| `doh3` | `doh3` | `H3NameService::with_server(url)` resolves and publishes signed records. `NameServer::mount` serves them from memory over HTTP/3 |
 
 In a Tokio runtime, create one mDNS service and join each local interface
 using its system index and IP address. For HTTP/3, set `DHTTP_BOOTSTRAP_URL`
@@ -104,14 +104,14 @@ once. Ordinary HTTPS origins such as `ddns.genmeta.net` use `SystemDns`.
 ```rust
 use ddns::{Publish, Resolve};
 use dmns::MulticastNameService;
-use doh3::Doh3;
+use doh3::H3NameService;
 
 let servname = "alice.smith.dhttp.net";
 let mdns = MulticastNameService::with(|_, _, _| None, roots, provider)?;
 mdns.join(ifindex, ip)?;
 let lan = mdns.resolve(servname, None, None).await?;
 
-let doh3 = Doh3::with_server("https://ddns.genmeta.net")?;
+let doh3 = H3NameService::with_server("https://ddns.genmeta.net")?;
 let anonymous = doh3.resolve(servname, None, None).await?;
 let named = doh3.resolve(servname, family, Some(caller.clone())).await?;
 let lease = doh3.publish(addrs, owner.clone()).await?;
@@ -159,7 +159,7 @@ credential, or `None` for silence. The receiver verifies signed records against
 the supplied roots and provider before accepting their addresses and host IDs.
 Unsigned records remain discovery hints.
 
-`Doh3` and `Server` verify E records with `publisher_roots`, which defaults to
+`H3NameService` and `NameServer` verify E records with `root_certs`, which defaults to
 the embedded DHTTP root. dhttp handles encryption and connection reuse.
 The [origin](doh3/examples/server.rs) authorizes publisher names and
 returns one DNS response containing the original signed E records. The resolver

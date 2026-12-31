@@ -11,7 +11,7 @@ use dhttp::{CertificateDer, StatusCode};
 use qtls::UnixTime;
 use tokio::time::Instant;
 
-use super::Server;
+use super::NameServer;
 use crate::{TTL, verified_publisher};
 
 pub(crate) struct RecordSet {
@@ -31,7 +31,7 @@ pub(crate) struct Answer {
     pub expires_at: Instant,
 }
 
-impl Server {
+impl NameServer {
     pub(crate) fn accept(
         &self,
         host: String,
@@ -57,9 +57,8 @@ impl Server {
         if !record.name.equal(&host) || record.credential.as_ref().map(|c| &c.cert) != Some(peer) {
             return Err(StatusCode::FORBIDDEN);
         }
-        let publisher =
-            verified_publisher(&record, &self.publisher_roots, UnixTime::now().as_secs())
-                .ok_or(StatusCode::FORBIDDEN)?;
+        let publisher = verified_publisher(&record, &self.root_certs, UnixTime::now().as_secs())
+            .ok_or(StatusCode::FORBIDDEN)?;
         if !publisher.can_publish || publisher.id != data.host_id() {
             return Err(StatusCode::FORBIDDEN);
         }

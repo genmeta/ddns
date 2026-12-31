@@ -6,13 +6,13 @@ use url::Url;
 
 /// A DDNS origin. The application initializes dhttp once. Each operation supplies its own identity.
 #[derive(Debug, Clone)]
-pub struct Doh3 {
+pub struct H3NameService {
     server: Url,
     /// Trust anchors for E record publishers. An empty list trusts no publisher.
-    pub publisher_roots: Vec<CertificateDer<'static>>,
+    pub root_certs: Vec<CertificateDer<'static>>,
 }
 
-impl Doh3 {
+impl H3NameService {
     pub fn with_server(url: &str) -> Result<Self, BuildError> {
         let server = Url::parse(url).map_err(|source| BuildError::InvalidUrl { source })?;
         if server.scheme() != "https" {
@@ -32,7 +32,7 @@ impl Doh3 {
         }
         Ok(Self {
             server,
-            publisher_roots: vec![CertificateDer::from(dhttp::DHTTP_ROOT_CA_DER)],
+            root_certs: vec![CertificateDer::from(dhttp::DHTTP_ROOT_CA_DER)],
         })
     }
 

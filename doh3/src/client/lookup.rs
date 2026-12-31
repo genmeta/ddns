@@ -14,13 +14,13 @@ use qtls::{CertificateDer, UnixTime};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-use super::{Doh3, cache::Freshness, service::request_error};
+use super::{H3NameService, cache::Freshness, service::request_error};
 use crate::{LOOKUP, MAX_LOOKUP_RESPONSE_BYTES, read_body_limited, verified_publisher};
 
 const LOOKUP_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const LOOKUP_REQUEST_ATTEMPTS: usize = 3;
 
-impl Resolve for Doh3 {
+impl Resolve for H3NameService {
     async fn resolve(
         &self,
         servname: &str,
@@ -55,7 +55,7 @@ impl Resolve for Doh3 {
                         family,
                         sequence,
                         &body,
-                        &self.publisher_roots,
+                        &self.root_certs,
                         freshness.as_ref(),
                     );
                 }
