@@ -14,7 +14,7 @@ use qtls::{CertificateDer, UnixTime};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-use super::{H3NameService, cache::Freshness, service::request_error};
+use super::{H3NameService, cache::Freshness, error::request_error};
 use crate::{LOOKUP, MAX_LOOKUP_RESPONSE_BYTES, read_body_limited, verified_publisher};
 
 const LOOKUP_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
@@ -71,7 +71,7 @@ impl Resolve for H3NameService {
     }
 }
 
-fn is_retryable(error: &io::Error) -> bool {
+pub(crate) fn is_retryable(error: &io::Error) -> bool {
     if let Some(source) = error
         .get_ref()
         .and_then(|err| err.downcast_ref::<H3Error>())
@@ -121,7 +121,7 @@ async fn lookup_response(
     }
 }
 
-fn decode_lookup_response(
+pub(crate) fn decode_lookup_response(
     name: &str,
     family: Option<Family>,
     sequence: Option<VarInt>,

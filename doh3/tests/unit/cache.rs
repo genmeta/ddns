@@ -1,6 +1,11 @@
-include!("../../src/client/cache.rs");
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use std::time::UNIX_EPOCH;
+use http::{
+    HeaderMap,
+    header::{AGE, CACHE_CONTROL, DATE, EXPIRES},
+};
+
+use crate::client::cache::Freshness;
 
 fn remaining(headers: &HeaderMap, ttl: u32) -> Option<Duration> {
     let received = Instant::now();

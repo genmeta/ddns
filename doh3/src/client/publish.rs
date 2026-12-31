@@ -12,22 +12,14 @@ use dhttp::{AsClient, HeaderValue};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-use super::{H3NameService, service::request_error};
+use super::{
+    EncodeAuthorityError, H3NameService,
+    error::{invalid_input, request_error},
+};
 use crate::{CONTENT_TYPE, DNS_PACKET_LIMIT, LEASE, PUBLISH, TTL, read_body_limited};
 
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 const STATUS_BODY_LIMIT: usize = 4096;
-
-#[derive(Debug, snafu::Snafu)]
-#[non_exhaustive]
-pub enum EncodeAuthorityError {
-    #[snafu(display("failed to encode DNS packet"))]
-    EncodePacket { source: io::Error },
-    #[snafu(display("publisher endpoint has no valid subject identifier"))]
-    InvalidSubjectId,
-    #[snafu(display("secondary authority cannot publish DNS endpoints"))]
-    SecondaryAuthority,
-}
 
 impl Publish for H3NameService {
     async fn publish(
@@ -63,7 +55,7 @@ impl Publish for H3NameService {
 }
 
 impl H3NameService {
-    fn publish_request(
+    pub(crate) fn publish_request(
         &self,
         addrs: Vec<EndpointAddr>,
         owner: &Arc<Endpoint>,
@@ -107,11 +99,7 @@ impl H3NameService {
     }
 }
 
-fn invalid_input(error: impl Into<dhttp::BoxError>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, error)
-}
-
-fn publish_lease(headers: &http::HeaderMap, empty: bool) -> io::Result<Duration> {
+pub(crate) fn publish_lease(headers: &http::HeaderMap, empty: bool) -> io::Result<Duration> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or missing DDNS lease");
     let mut values = headers.get_all(LEASE).iter();
     let value = values
