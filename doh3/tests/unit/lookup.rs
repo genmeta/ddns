@@ -18,7 +18,7 @@ use qtls::SignatureScheme;
 use crate::{
     client::{
         error::request_error,
-        lookup::{decode_lookup_response, is_retryable},
+        lookup::{parse_response, should_retry},
         util::Freshness,
     },
     support::endpoint,
@@ -31,18 +31,18 @@ fn only_transient_errors_are_retryable() {
         H3ErrorCode::GeneralProtocolError,
         H3ErrorCode::SettingsError,
     ] {
-        assert!(!is_retryable(&request_error(
+        assert!(!should_retry(&request_error(
             code.connection("invalid request").into()
         )));
     }
-    assert!(is_retryable(&io::ErrorKind::ConnectionReset.into()));
-    assert!(is_retryable(&request_error(
+    assert!(should_retry(&io::ErrorKind::ConnectionReset.into()));
+    assert!(should_retry(&request_error(
         H3ErrorCode::RequestIncomplete.stream("closed").into()
     )));
-    assert!(!is_retryable(&request_error(
+    assert!(!should_retry(&request_error(
         dhttp::Error::NetworkNotInitialized
     )));
-    assert!(!is_retryable(&request_error(dhttp::Error::InvalidRequest(
+    assert!(!should_retry(&request_error(dhttp::Error::InvalidRequest(
         "bad URI".into()
     ))));
 }
@@ -50,7 +50,7 @@ fn only_transient_errors_are_retryable() {
 #[test]
 fn accepts_a_plain_dns_response_with_no_answers() {
     let body = Packet::answer_records(42, vec![]).to_bytes().unwrap();
-    let hosts = decode_lookup_response("demo.dhttp.net", None, None, &body, &[], None).unwrap();
+    let hosts = parse_response("demo.dhttp.net", None, None, &body, &[], None).unwrap();
     assert!(hosts.is_empty());
 }
 
@@ -85,7 +85,7 @@ fn only_valid_signed_answers_for_the_requested_name_are_usable() {
             .to_bytes()
             .unwrap();
         assert_eq!(
-            decode_lookup_response(NAME, None, None, &body, roots, None)
+            parse_response(NAME, None, None, &body, roots, None)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData
@@ -93,7 +93,7 @@ fn only_valid_signed_answers_for_the_requested_name_are_usable() {
         let body = Packet::answer_records(42, vec![valid.clone(), bad])
             .to_bytes()
             .unwrap();
-        let hosts = decode_lookup_response(NAME, None, None, &body, roots, None).unwrap();
+        let hosts = parse_response(NAME, None, None, &body, roots, None).unwrap();
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[&HostId::new(true, 1u8.into())][&None].expire_at, None);
         assert_eq!(
@@ -108,7 +108,7 @@ fn only_valid_signed_answers_for_the_requested_name_are_usable() {
         ("other.dhttp.net", None, None),
     ] {
         assert!(
-            decode_lookup_response(name, family, sequence, &body, roots, None)
+            parse_response(name, family, sequence, &body, roots, None)
                 .unwrap()
                 .is_empty()
         );
@@ -123,11 +123,11 @@ fn sequence_filter_uses_the_signing_certificate_even_when_the_record_disagrees()
     let answer = signed(&owner, E::new(false, 9u8.into(), None, [address]));
     let body = Packet::answer_records(0, vec![answer]).to_bytes().unwrap();
     assert!(
-        decode_lookup_response(NAME, None, Some(9u8.into()), &body, roots, None)
+        parse_response(NAME, None, Some(9u8.into()), &body, roots, None)
             .unwrap()
             .is_empty()
     );
-    let hosts = decode_lookup_response(NAME, None, Some(1u8.into()), &body, roots, None).unwrap();
+    let hosts = parse_response(NAME, None, Some(1u8.into()), &body, roots, None).unwrap();
     assert_eq!(
         hosts[&HostId::new(true, 1u8.into())][&None].addresses,
         [address]
@@ -158,12 +158,11 @@ fn a_repeated_host_replaces_its_addresses_and_expiration() {
     let body = Packet::answer_records(0, answers).to_bytes().unwrap();
     let freshness = freshness(Instant::now());
     let id = HostId::new(true, 1u8.into());
-    let hosts = decode_lookup_response(NAME, None, None, &body, roots, Some(&freshness)).unwrap();
+    let hosts = parse_response(NAME, None, None, &body, roots, Some(&freshness)).unwrap();
     assert_eq!(hosts[&id][&None].addresses, current);
     assert_eq!(hosts[&id][&None].expire_at, None);
     let hosts =
-        decode_lookup_response(NAME, Some(Family::V4), None, &body, roots, Some(&freshness))
-            .unwrap();
+        parse_response(NAME, Some(Family::V4), None, &body, roots, Some(&freshness)).unwrap();
     assert_eq!(hosts[&id][&None].addresses, current[..1]);
     assert_eq!(hosts[&id][&None].expire_at, None);
 }
@@ -185,7 +184,7 @@ fn hosts_with_the_same_name_and_sequence_keep_separate_addresses_and_expirations
     let body = Packet::answer_records(7, answers).to_bytes().unwrap();
     let start = Instant::now();
     let freshness = freshness(start);
-    let hosts = decode_lookup_response(
+    let hosts = parse_response(
         NAME,
         None,
         Some(1u8.into()),
@@ -213,7 +212,7 @@ fn malformed_trailing_or_query_data_is_rejected() {
         Packet::query(NAME, 1).to_bytes().unwrap(),
     ] {
         assert_eq!(
-            decode_lookup_response(NAME, None, None, &body, &[], None)
+            parse_response(NAME, None, None, &body, &[], None)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData
