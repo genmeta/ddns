@@ -1,10 +1,10 @@
 //! Lookup and publication of individually signed E records over HTTP/3 through dhttp.
 
+use std::io;
+
 pub(crate) mod client;
 pub(crate) mod publisher;
 mod server;
-
-use std::io;
 
 pub use client::H3NameService;
 pub use server::NameServer;

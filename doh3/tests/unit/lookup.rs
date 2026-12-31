@@ -17,9 +17,8 @@ use qtls::SignatureScheme;
 
 use crate::{
     client::{
-        error::request_error,
         lookup::{parse_response, should_retry},
-        util::Freshness,
+        util::{Freshness, request_error},
     },
     publisher::MAX_SIGNATURE_AGE,
     support::endpoint,

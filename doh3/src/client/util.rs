@@ -1,10 +1,23 @@
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    io,
+    time::{Duration, Instant, SystemTime},
+};
 
 use http::{
     HeaderMap,
     header::{AGE, CACHE_CONTROL, DATE, EXPIRES},
 };
 use httpdate::parse_http_date;
+
+pub(crate) fn request_error(error: dhttp::Error) -> io::Error {
+    match error {
+        dhttp::Error::Io(source) => source,
+        dhttp::Error::Http3(source) => source.into(),
+        dhttp::Error::InvalidRequest(_) => io::Error::new(io::ErrorKind::InvalidInput, error),
+        dhttp::Error::NetworkNotInitialized => io::Error::new(io::ErrorKind::NotConnected, error),
+        _ => io::Error::other(error),
+    }
+}
 
 /// HTTP freshness at receipt of the response headers, shared by all answers.
 pub(crate) struct Freshness {

@@ -8,10 +8,7 @@ use dhttp::{AsClient, HeaderValue};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-use super::{
-    H3NameService,
-    error::{invalid_input, request_error},
-};
+use super::{H3NameService, util::request_error};
 use crate::{CONTENT_TYPE, LEASE, PUBLISH, TTL, read_body_limited};
 
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -57,7 +54,10 @@ impl H3NameService {
         owner: &Arc<Endpoint>,
     ) -> io::Result<(Url, Vec<u8>)> {
         if addrs.iter().any(|addr| !addr.is_valid()) {
-            return Err(invalid_input("invalid DDNS endpoint address"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid DDNS endpoint address",
+            ));
         }
         let name = owner.name().to_ascii_lowercase();
         let url = self.url(PUBLISH, &name)?;
@@ -70,7 +70,12 @@ impl H3NameService {
         let scheme = owner
             .signing_key()
             .choose_scheme(&schemes)
-            .ok_or_else(|| invalid_input("unsupported publisher signing key"))?
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unsupported publisher signing key",
+                )
+            })?
             .scheme();
         let signer = Signer::new(owner.clone(), scheme);
         record.credential = Some(signer.sign(&record)?);
