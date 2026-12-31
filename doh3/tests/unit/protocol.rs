@@ -1,9 +1,25 @@
+use std::io;
+
 use ddns::{
     HostId, VarInt,
     io::{Class, RData, ResourceRecord},
 };
 
-use crate::{MAX_SIGNATURE_AGE, MAX_SIGNATURE_CLOCK_SKEW, publisher_host_id, verified_publisher};
+use crate::{
+    MAX_SIGNATURE_AGE, MAX_SIGNATURE_CLOCK_SKEW, publisher_host_id, read_body_limited,
+    verified_publisher,
+};
+
+#[tokio::test]
+async fn bounded_reader_accepts_limit_and_rejects_limit_plus_one() {
+    let exact = &b"1234"[..];
+    assert_eq!(read_body_limited(exact, 4).await.unwrap(), b"1234");
+    let over = &b"12345"[..];
+    assert_eq!(
+        read_body_limited(over, 4).await.unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
 
 #[test]
 fn signature_time_window_accounts_for_skew_and_limits_age() {

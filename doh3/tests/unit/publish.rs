@@ -1,6 +1,9 @@
-include!("../../src/client/publish.rs");
+use std::io;
 
+use ddns::EndpointAddr;
 use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, CodeSigning, ServerAuth};
+
+use crate::{EncodeAuthorityError, H3NameService, client::publish::publish_lease};
 
 #[test]
 fn publication_and_withdrawal_each_carry_one_signed_e_record() {

@@ -1,12 +1,24 @@
-include!("../../src/client/lookup.rs");
+use std::{
+    io,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
 
 use ddns::{
-    E, EndpointAddr, Signer,
-    io::{Class, Packet, ResourceRecord},
+    E, Endpoint, EndpointAddr, Family, HostId, Signer,
+    io::{Class, Packet, RData, ResourceRecord},
 };
+use dhttp::H3ErrorCode;
 use qtls::SignatureScheme;
 
-use crate::support::endpoint;
+use crate::{
+    client::{
+        cache::Freshness,
+        error::request_error,
+        lookup::{decode_lookup_response, is_retryable},
+    },
+    support::endpoint,
+};
 
 #[test]
 fn only_transient_errors_are_retryable() {

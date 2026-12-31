@@ -1,6 +1,6 @@
 //! Lookup and publication of individually signed E records over HTTP/3 through dhttp.
 
-mod client;
+pub(crate) mod client;
 mod server;
 
 use std::{

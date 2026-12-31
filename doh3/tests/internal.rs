@@ -16,7 +16,4 @@ mod unit {
     mod protocol;
     mod publish;
     mod records;
-    mod service;
-
-    use service::H3NameService;
 }
