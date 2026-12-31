@@ -3,7 +3,6 @@ use std::io;
 use ddns::DhttpNameExt;
 use url::Url;
 
-pub(crate) mod error;
 pub(crate) mod lookup;
 pub(crate) mod publish;
 pub(crate) mod util;
@@ -28,11 +27,15 @@ impl H3NameService {
             || domain.eq_ignore_ascii_case("dhttp.net")
             || domain.is_dhttp_name()
         {
-            return Err(error::invalid_input(
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
                 "SystemDns cannot resolve dhttp.net, its subdomains or ~ aliases as DNS servers",
             ));
         }
-        let mut url = self.server.join(path).map_err(error::invalid_input)?;
+        let mut url = self
+            .server
+            .join(path)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         url.query_pairs_mut().append_pair("host", host);
         Ok(url)
     }

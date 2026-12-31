@@ -15,7 +15,10 @@ use qtls::{CertificateDer, UnixTime};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-use super::{H3NameService, error::request_error, util::Freshness};
+use super::{
+    H3NameService,
+    util::{Freshness, request_error},
+};
 use crate::{LOOKUP, MAX_LOOKUP_RESPONSE_BYTES, publisher::Publisher, read_body_limited};
 
 const LOOKUP_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
