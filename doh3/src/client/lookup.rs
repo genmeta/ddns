@@ -44,13 +44,12 @@ impl Resolve for H3NameService {
             .map(ArcH3Endpoint::from)
             .unwrap_or_else(ArcH3Endpoint::anonymous);
         for attempt in 1..=LOOKUP_REQUEST_ATTEMPTS {
-            let result =
-                tokio::time::timeout(LOOKUP_REQUEST_TIMEOUT, lookup_response(&url, &client))
-                    .await
-                    .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+            let result = tokio::time::timeout(LOOKUP_REQUEST_TIMEOUT, request(&url, &client))
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
             match result {
                 Ok(Some((body, freshness))) => {
-                    return decode_lookup_response(
+                    return parse_response(
                         &host,
                         family,
                         sequence,
@@ -60,7 +59,7 @@ impl Resolve for H3NameService {
                     );
                 }
                 Ok(None) => return Ok(HashMap::new()),
-                Err(error) if attempt < LOOKUP_REQUEST_ATTEMPTS && is_retryable(&error) => {
+                Err(error) if attempt < LOOKUP_REQUEST_ATTEMPTS && should_retry(&error) => {
                     tracing::debug!(attempt, %error, "retrying DDNS lookup");
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
@@ -71,7 +70,7 @@ impl Resolve for H3NameService {
     }
 }
 
-pub(crate) fn is_retryable(error: &io::Error) -> bool {
+pub(crate) fn should_retry(error: &io::Error) -> bool {
     if let Some(source) = error
         .get_ref()
         .and_then(|err| err.downcast_ref::<H3Error>())
@@ -97,7 +96,7 @@ pub(crate) fn is_retryable(error: &io::Error) -> bool {
         )
 }
 
-async fn lookup_response(
+async fn request(
     url: &Url,
     client: &ArcH3Endpoint,
 ) -> io::Result<Option<(Vec<u8>, Option<Freshness>)>> {
@@ -121,7 +120,7 @@ async fn lookup_response(
     }
 }
 
-pub(crate) fn decode_lookup_response(
+pub(crate) fn parse_response(
     name: &str,
     family: Option<Family>,
     sequence: Option<VarInt>,
