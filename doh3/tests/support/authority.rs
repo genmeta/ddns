@@ -36,8 +36,10 @@ pub fn owner(name: &str, ski: &str, usages: Vec<rcgen::ExtendedKeyUsagePurpose>)
     Endpoint::new(
         name,
         vec![cert.der().clone(), issuer.der().clone()],
-        rustls_pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        qtls::load_private_key(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap(),
         b"test-ocsp".to_vec(),
     )
-    .unwrap()
 }

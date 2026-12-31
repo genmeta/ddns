@@ -25,7 +25,7 @@ pub fn load(root: &Path, profile: &str, name: &str) -> Arc<Endpoint> {
         .unwrap();
     let key = PrivateKeyDer::from_pem_file(ssl.join("privkey.pem")).unwrap();
     let ocsp = fs::read(ssl.join("stapling.ocsp")).unwrap();
-    Endpoint::new(name, chain, key, ocsp).unwrap()
+    Endpoint::new(name, chain, qtls::load_private_key(key).unwrap(), ocsp)
 }
 
 // Generate fresh certificates and signed OCSP responses. Production verification stays enabled.

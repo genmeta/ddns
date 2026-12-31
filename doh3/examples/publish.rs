@@ -2,13 +2,13 @@ use std::net::SocketAddr;
 
 use clap::Parser;
 use ddns::{EndpointAddr, Publish};
+use dhttp::{Endpoint, Load};
 use doh3::Doh3;
 
 mod support {
-    pub mod identity;
     pub mod network;
 }
-use support::{identity, network};
+use support::network;
 
 #[derive(Debug, Parser)]
 struct Options {
@@ -24,11 +24,10 @@ struct Options {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse();
     let service = Doh3::with_server(&options.server_origin)?;
-    let owner = identity::load_identity(&options.identity)?;
     let addrs = options.addr.into_iter().map(EndpointAddr::direct).collect();
     network::init().await?;
-    let result = service.publish(addrs, owner.clone()).await;
-    dhttp::shutdown().await?;
-    println!("published {} with lease {:?}", owner.name(), result?);
+    let owner = Endpoint::load(&options.identity).await?;
+    let lease = service.publish(addrs, owner.clone()).await?;
+    println!("published {} with lease {lease:?}", owner.name());
     Ok(())
 }

@@ -97,17 +97,17 @@ E 记录提供候选地址，实际可达性仍由连接层验证；[DQuic](http
 
 ## DNS 解析
 
-三个包独立发版。`dyns` 和 `dmns` 共用 `dbasis` 2.0.x 的端点与地址类型。
-下文的 HTTP/3 示例依赖仍待适配的 `doh3`。
+三个包独立发版，共用 `dbasis` 2.0.x 的端点与地址类型。
 
 | Rust 库 | Cargo 包 | 对外能力 |
 | --- | --- | --- |
 | `ddns` | `dyns` | `E`、`io::Packet`、`Resolve`、`Publish` 和地址筛选 |
 | `dmns` | `dmns` | `MulticastNameService::with(answer, roots, provider)` 负责局域网查询与应答 |
-| `doh3` | `doh3` | `Doh3::with_server(url)` 通过 HTTP/3 查询和发布签名记录 |
+| `doh3` | `doh3` | `Doh3::with_server(url)` 通过 HTTP/3 查询和发布签名记录，`Server::mount` 挂载内存服务端 |
 
 在 Tokio 运行时中创建一个 mDNS 实例，传入查询记录的闭包，再按系统网卡索引和本地 IP 加入组播。
-使用 HTTP/3 时，应用需先[初始化 dhttp](doh3/examples/support/network.rs)，为服务器域名配置独立的引导解析。
+使用 HTTP/3 时，[构建前设置](examples/README.md) `DHTTP_BOOTSTRAP_URL`，应用启动时[初始化 dhttp](doh3/examples/support/network.rs) 一次。
+普通 HTTPS 服务域名（如 `ddns.genmeta.net`）由 `SystemDns` 解析。
 
 ```rust
 use ddns::{Publish, Resolve};
@@ -132,7 +132,7 @@ mDNS 使用 `Some(ip)` 作为键，`ip` 是收到应答的网卡在该地址族�
 
 每个 `AddrResult` 包含地址列表 `addresses: Vec<EndpointAddr>` 和整组地址的过期时间 `expire_at: Option<Instant>`。
 `expire_at` 为 `None` 表示结果仅供本次查询使用，不应缓存。`SystemDns` 和 mDNS 始终返回 `None`。
-DoH3 将收到应答的时间加上每条记录的 TTL 秒数作为过期时间，TTL 为 0 时返回 `None`。
+DoH3 取签名 TTL 和 HTTP 缓存期限的较小值，再扣除响应年龄和传输耗时。时长为零或缺少可靠缓存期限时返回 `None`。
 
 H3 查询成功但无匹配项时返回空集合，超时返回 `TimedOut`，
 报文损坏或全部签名验证失败返回 `InvalidData`。
@@ -153,12 +153,12 @@ LLA 和 ULA 共存时，服务为每个地址调用一次闭包，将返回的�
 返回包含最终组播名称及可选签名的 E 记录 `ResourceRecord`，或返回 `None` 保持静默。
 接收端用传入的根证书和 provider 验证签名与身份后再提取地址。无签名记录仍可用于发现。
 
-`Doh3` 使用 `qtls` 中预先设置的根证书验证 E 记录，dhttp 负责传输加解密和连接复用。
-服务端校验发布者对域名的权限，将各发布者签好的 E 记录合并到一份 DNS 应答中。
+`Doh3` 和 `Server` 使用 `publisher_roots` 验证 E 记录，默认信任内置的 DHTTP 根证书。dhttp 负责传输加解密和连接复用。
+[服务端](doh3/examples/server.rs)校验发布者对域名的权限，将各发布者签好的 E 记录合并到一份 DNS 应答中。
 查询端逐条验证 `ResourceRecord.credential`，并从各自的叶证书提取 `HostId`。
 `caller` 和 `owner` 均为 `Arc<ddns::Endpoint>`。持有主证书的 `owner` 将完整地址列表签成一条 E 记录。
 应用根据返回的租期续租，传入空列表时签发一条地址数为零的 E 记录以撤回发布。
-同名换证后，dhttp 0.8 可能复用旧证书建立的连接。
+上报的签名证书须与 H3 客户端证书一致。同名换证时，先调用 `dhttp::ArcH3Endpoint::from(old_owner).dismiss()` 注销旧身份。
 
 <p align="center">
   <img src="https://media.dhttp.net/img/ddns/ddns-e-record.jpg" width="720" alt="DDns 将一个名字解析为多个端点各自的 E 记录与 Endpoint Address">

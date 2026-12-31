@@ -2,8 +2,12 @@
 
 Run the examples from the workspace root. Import `ddns::Resolve` for queries and
 `ddns::Publish` for publication. The core package is named `dyns`.
-Run the [mDNS example](#mdns-query) with `dmns`. The HTTP/3 examples depend on
-the pending `doh3` migration.
+Run the [mDNS example](#mdns-query) with `dmns`. Set dhttp's STUN bootstrap
+address before building any HTTP/3 example.
+
+```bash
+export DHTTP_BOOTSTRAP_URL=https://bootstrap.genmeta.net:20002
+```
 
 ## [DNS over H3 query](../doh3/examples/query.rs)
 
@@ -11,8 +15,8 @@ the pending `doh3` migration.
 cargo run -p doh3 --example query -- --host sky.lee.dhttp.net
 ```
 
-Both HTTP/3 examples [initialize dhttp](../doh3/examples/support/network.rs)
-and register system DNS for the origin. `--server-origin` defaults to the
+The HTTP/3 clients [initialize dhttp](../doh3/examples/support/network.rs)
+once. The origin uses the built-in system resolver. `--server-origin` defaults to the
 build-time `DHTTP_NAME_SERVICE` or `https://ddns.genmeta.net`. The origin must
 be an HTTPS URL outside `dhttp.net` with no credentials, path, query or fragment.
 
@@ -35,6 +39,41 @@ The example loads the named endpoint from `$DHTTP_HOME/<profile>/ssl` or
 `~/.dhttp/<profile>/ssl`. It signs one E resource record, sends the DNS packet to
 `/api/v2/publish` and prints the lease. The application handles renewal.
 **Omitting `--addr` withdraws the records** with a signed empty address list and requests a zero lease.
+
+## [DNS over H3 server](../doh3/examples/server.rs)
+
+Use a PEM certificate chain for the ordinary DNS name and its PEM private
+key. For this loopback example the client must trust the issuer of the
+`localhost` certificate. Pass `--server-origin https://localhost:4433` to
+the query and publish examples.
+
+```bash
+cargo run -p doh3 --example server -- \
+  --host localhost --bind 127.0.0.1:4433 \
+  --cert fullchain.pem --key privkey.pem
+```
+
+To share a server with other routes, add both handlers to the same router
+before calling `serve`. The application owns the socket and listener.
+
+```rust
+use dhttp::{AsServer, Router, Scope};
+
+let mut router = Router::default();
+doh3::Server::default().mount(&mut router)?;
+origin.serve(router);
+origin.listen(Scope::Loopback).await?;
+```
+
+Each publication replaces one host's signed record and grants up to 300 seconds.
+The server keeps these leases in memory. Restarting it clears all records.
+Queries return the original signatures and TTLs. `Cache-Control` and `Expires`
+limit reuse to the earliest expiry in the answer. `Last-Modified` tracks
+changes to the requested records and `Date` marks response generation.
+The client returns the resulting deadline in `AddrResult::expire_at`.
+
+To exercise both ends with a temporary CA, OpenSSL and loopback UDP, run
+`cargo test -p doh3 --test roundtrip -- --ignored`.
 
 ## [mDNS query](../dmns/examples/mdns_query.rs)
 
