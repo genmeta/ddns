@@ -22,10 +22,6 @@ pub enum BuildError {
 pub enum EncodeAuthorityError {
     #[snafu(display("failed to encode DNS packet"))]
     EncodePacket { source: io::Error },
-    #[snafu(display("publisher endpoint has no valid subject identifier"))]
-    InvalidSubjectId,
-    #[snafu(display("secondary authority cannot publish DNS endpoints"))]
-    SecondaryAuthority,
 }
 
 pub(super) fn invalid_input(error: impl Into<dhttp::BoxError>) -> io::Error {

@@ -1,11 +1,7 @@
-use std::{
-    io,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{io, sync::Arc, time::Duration};
 
 use ddns::{
-    DhttpNameExt, E, Endpoint, EndpointAddr, Publish, Signer,
+    E, Endpoint, EndpointAddr, Publish, Signer,
     io::{Class, Packet, RData, ResourceRecord},
 };
 use dhttp::{AsClient, HeaderValue};
@@ -16,7 +12,7 @@ use super::{
     EncodeAuthorityError, H3NameService,
     error::{invalid_input, request_error},
 };
-use crate::{CONTENT_TYPE, DNS_PACKET_LIMIT, LEASE, PUBLISH, TTL, read_body_limited};
+use crate::{CONTENT_TYPE, LEASE, PUBLISH, TTL, read_body_limited};
 
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 const STATUS_BODY_LIMIT: usize = 4096;
@@ -60,24 +56,12 @@ impl H3NameService {
         addrs: Vec<EndpointAddr>,
         owner: &Arc<Endpoint>,
     ) -> io::Result<(Url, Vec<u8>)> {
-        let name = owner.name();
-        if !name.is_dhttp_name() {
-            return Err(invalid_input("invalid DHTTP publisher name"));
-        }
-        let usage = owner.usage();
-        if !usage.client_auth || !usage.server_auth {
-            return Err(invalid_input(EncodeAuthorityError::SecondaryAuthority));
-        }
-        let (sequence, id) = owner.subject_id();
-        if id.is_empty() {
-            return Err(invalid_input(EncodeAuthorityError::InvalidSubjectId));
-        }
         if addrs.iter().any(|addr| !addr.is_valid()) {
             return Err(invalid_input("invalid DDNS endpoint address"));
         }
-        let name = name.to_ascii_lowercase();
+        let name = owner.name().to_ascii_lowercase();
         // A withdrawal signs the same record with an empty address list.
-        let data = RData::E(E::new(true, sequence, None, addrs));
+        let data = RData::E(E::new(true, owner.sequence(), None, addrs));
         let mut record = ResourceRecord::new(name.as_str(), Class::IN, TTL, data);
         let schemes = qtls::default_provider()
             .signature_verification_algorithms
@@ -88,13 +72,10 @@ impl H3NameService {
             .ok_or_else(|| invalid_input("unsupported publisher signing key"))?
             .scheme();
         let signer = Signer::new(owner.clone(), scheme);
-        record.credential = Some(signer.sign(&record).map_err(invalid_input)?);
+        record.credential = Some(signer.sign(&record)?);
         let packet = Packet::answer_records(0, vec![record])
             .to_bytes()
             .map_err(|source| invalid_input(EncodeAuthorityError::EncodePacket { source }))?;
-        if packet.len() > DNS_PACKET_LIMIT {
-            return Err(invalid_input("DDNS publish packet exceeds 65535 bytes"));
-        }
         Ok((self.url(PUBLISH, &name), packet))
     }
 }
@@ -111,7 +92,7 @@ pub(crate) fn publish_lease(headers: &http::HeaderMap, empty: bool) -> io::Resul
     }
     let millis = value.parse::<u64>().map_err(|_| invalid())?;
     let lease = Duration::from_millis(millis);
-    if empty != lease.is_zero() || Instant::now().checked_add(lease).is_none() {
+    if empty != lease.is_zero() {
         return Err(invalid());
     }
     Ok(lease)

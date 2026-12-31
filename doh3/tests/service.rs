@@ -31,7 +31,7 @@ fn origin_validation_blocks_recursive_and_non_origin_urls() {
 }
 
 #[tokio::test]
-async fn rejects_invalid_names_without_network_initialization() {
+async fn rejects_invalid_lookup_names_without_network_initialization() {
     let service = H3NameService::with_server("https://dns.example/").unwrap();
     for name in [
         "dns.example",
@@ -45,18 +45,6 @@ async fn rejects_invalid_names_without_network_initialization() {
             ErrorKind::InvalidInput
         );
     }
-    for name in [
-        "alice.smith",
-        "dhttp.net",
-        "alice.smith.dhttp.net.",
-        "*.smith.dhttp.net",
-    ] {
-        let owner = credentials::endpoint(name, 1, 0);
-        assert_eq!(
-            service.publish(vec![], owner).await.unwrap_err().kind(),
-            ErrorKind::InvalidInput
-        );
-    }
 }
 
 #[tokio::test]
@@ -64,7 +52,6 @@ async fn invalid_addresses_and_credentials_never_cause_withdrawal() {
     let service = H3NameService::with_server("https://dns.example/").unwrap();
     let name = "alice.dhttp.net";
     let primary = credentials::endpoint(name, 1, 0);
-    let secondary = credentials::endpoint(name, 1, 1);
     let key = rcgen::KeyPair::generate().unwrap();
     let wrong_key = Endpoint::new(
         name,
@@ -87,8 +74,6 @@ async fn invalid_addresses_and_credentials_never_cause_withdrawal() {
         (vec![address; 10_000], primary),
         (vec![address], wrong_key.clone()),
         (vec![], wrong_key),
-        (vec![address], secondary.clone()),
-        (vec![], secondary),
     ] {
         assert_eq!(
             service.publish(addrs, owner).await.unwrap_err().kind(),

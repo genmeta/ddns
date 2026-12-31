@@ -1,9 +1,9 @@
 use std::io;
 
 use ddns::EndpointAddr;
-use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, CodeSigning, ServerAuth};
+use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
 
-use crate::{EncodeAuthorityError, H3NameService, client::publish::publish_lease};
+use crate::{H3NameService, client::publish::publish_lease};
 
 #[test]
 fn publication_and_withdrawal_each_carry_one_signed_e_record() {
@@ -51,34 +51,6 @@ fn rejects_mixed_address_families_before_signing() {
     );
     let err = service.publish_request(vec![mixed], &owner).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-}
-
-#[test]
-fn publishing_and_withdrawing_require_the_same_owner_credentials() {
-    let service = H3NameService::with_server("https://dns.example").unwrap();
-    let name = "alice.dhttp.net";
-    let addr = EndpointAddr::direct("192.0.2.1:443".parse().unwrap());
-    let malformed = crate::support::owner(name, "invalid", vec![ClientAuth, ServerAuth]);
-    for addrs in [vec![addr], vec![]] {
-        for usages in [
-            vec![],
-            vec![ClientAuth],
-            vec![ClientAuth, CodeSigning],
-            vec![ServerAuth],
-        ] {
-            let owner = crate::support::owner(name, "7:0:Alice", usages);
-            let err = service.publish_request(addrs.clone(), &owner).unwrap_err();
-            assert!(matches!(
-                err.get_ref().unwrap().downcast_ref(),
-                Some(EncodeAuthorityError::SecondaryAuthority)
-            ));
-        }
-        let err = service.publish_request(addrs, &malformed).unwrap_err();
-        assert!(matches!(
-            err.get_ref().unwrap().downcast_ref(),
-            Some(EncodeAuthorityError::InvalidSubjectId)
-        ));
-    }
 }
 
 #[test]
