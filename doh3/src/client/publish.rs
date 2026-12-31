@@ -9,7 +9,7 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use super::{
-    EncodeAuthorityError, H3NameService,
+    H3NameService,
     error::{invalid_input, request_error},
 };
 use crate::{CONTENT_TYPE, LEASE, PUBLISH, TTL, read_body_limited};
@@ -60,6 +60,7 @@ impl H3NameService {
             return Err(invalid_input("invalid DDNS endpoint address"));
         }
         let name = owner.name().to_ascii_lowercase();
+        let url = self.url(PUBLISH, &name)?;
         // A withdrawal signs the same record with an empty address list.
         let data = RData::E(E::new(true, owner.sequence(), None, addrs));
         let mut record = ResourceRecord::new(name.as_str(), Class::IN, TTL, data);
@@ -73,10 +74,8 @@ impl H3NameService {
             .scheme();
         let signer = Signer::new(owner.clone(), scheme);
         record.credential = Some(signer.sign(&record)?);
-        let packet = Packet::answer_records(0, vec![record])
-            .to_bytes()
-            .map_err(|source| invalid_input(EncodeAuthorityError::EncodePacket { source }))?;
-        Ok((self.url(PUBLISH, &name), packet))
+        let packet = Packet::answer_records(0, vec![record]).to_bytes()?;
+        Ok((url, packet))
     }
 }
 

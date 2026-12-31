@@ -19,7 +19,6 @@ http = "1"
 httpdate = "1"
 qtls.workspace = true
 rustls.workspace = true
-snafu.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 tracing.workspace = true
 url = "2"

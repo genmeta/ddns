@@ -17,10 +17,11 @@ cargo run -p doh3 --example query -- --host sky.lee.dhttp.net
 
 The HTTP/3 clients [initialize dhttp](../doh3/examples/support/network.rs)
 once. The origin uses the built-in system resolver. `--server-origin` defaults to the
-build-time `DHTTP_NAME_SERVICE` or `https://ddns.genmeta.net`. The origin must
-be an HTTPS URL outside `dhttp.net` with no credentials, path, query or fragment.
+build-time `DHTTP_NAME_SERVICE` or `https://ddns.genmeta.net`. Use an HTTPS URL
+outside `dhttp.net` without credentials. The client replaces any path, query
+and fragment with the API path and request parameters.
 
-`resolve(servname, None, None)` sends an anonymous GET to `/api/v2/lookup`.
+`resolve(servname, None, None)` sends an anonymous GET to `/api/v3/lookup`.
 The server returns one DNS packet containing individually signed E records.
 Pass `Some(caller.clone())` for a named request. Use a name such as
 `alice.smith.dhttp.net:7` for an exact certificate sequence.
@@ -37,7 +38,7 @@ cargo run -p doh3 --example publish -- \
 
 The example loads the named endpoint from `$DHTTP_HOME/<profile>/ssl` or
 `~/.dhttp/<profile>/ssl`. It signs one E resource record, sends the DNS packet to
-`/api/v2/publish` and prints the lease. The application handles renewal.
+`/api/v3/publish` and prints the lease. The application handles renewal.
 **Omitting `--addr` withdraws the records** with a signed empty address list and requests a zero lease.
 
 ## [DNS over H3 server](../doh3/examples/server.rs)
