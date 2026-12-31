@@ -61,7 +61,7 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
 
     // No manual resolver entry. The HTTP origin goes through SystemDns.
     let url = format!("https://localhost:{}", address.port());
-    let service = H3NameService::with_server(&url).unwrap();
+    let service = H3NameService::with_server(&format!("{url}/path?sequence=9#ignored")).unwrap();
     let expected = [
         EndpointAddr::direct("192.0.2.10:4433".parse().unwrap()),
         EndpointAddr::direct("192.0.2.11:4433".parse().unwrap()),
@@ -98,7 +98,7 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
 
     tokio::time::timeout(Duration::from_secs(10), async {
         let anonymous = ArcH3Endpoint::anonymous();
-        let lookup = format!("{url}/api/v2/lookup");
+        let lookup = format!("{url}/api/v3/lookup");
         let (mut req, mut res) = anonymous
             .get(format!("{lookup}?host=alice.dhttp.net"))
             .await
@@ -146,14 +146,14 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
             "*.smith.dhttp.net",
         ] {
             let (mut req, res) = anonymous
-                .post(format!("{url}/api/v2/publish?host={host}"))
+                .post(format!("{url}/api/v3/publish?host={host}"))
                 .await
                 .unwrap();
             req.shutdown().await.unwrap();
             res.head_ready().await.unwrap();
             assert_eq!(res.status().unwrap(), StatusCode::BAD_REQUEST);
         }
-        let publish = format!("{url}/api/v2/publish?host=alice.dhttp.net");
+        let publish = format!("{url}/api/v3/publish?host=alice.dhttp.net");
         let (mut req, res) = anonymous.post(publish.as_str()).await.unwrap();
         req.shutdown().await.unwrap();
         res.head_ready().await.unwrap();

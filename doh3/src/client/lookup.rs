@@ -36,7 +36,7 @@ impl Resolve for H3NameService {
             ));
         }
         let host = host.to_ascii_lowercase();
-        let mut url = self.url(LOOKUP, &host);
+        let mut url = self.url(LOOKUP, &host)?;
         if let Some(sequence) = sequence {
             url.query_pairs_mut()
                 .append_pair("sequence", &sequence.to_string());

@@ -6,12 +6,12 @@ mod server;
 
 use std::io;
 
-pub use client::{BuildError, EncodeAuthorityError, H3NameService};
+pub use client::H3NameService;
 pub use server::NameServer;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-pub(crate) const PUBLISH: &str = "/api/v2/publish";
-pub(crate) const LOOKUP: &str = "/api/v2/lookup";
+pub(crate) const PUBLISH: &str = "/api/v3/publish";
+pub(crate) const LOOKUP: &str = "/api/v3/lookup";
 pub(crate) const LEASE: &str = "dhttp-dns-lease-millis";
 pub(crate) const CONTENT_TYPE: &str = "application/octet-stream";
 pub(crate) const TTL: u32 = 300;

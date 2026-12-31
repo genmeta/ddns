@@ -9,7 +9,8 @@ use crate::{H3NameService, client::publish::publish_lease};
 fn publication_and_withdrawal_each_carry_one_signed_e_record() {
     use ddns::io::{RData, be_packet};
 
-    let service = H3NameService::with_server("https://dns.example").unwrap();
+    let service =
+        H3NameService::with_server("https://dns.example/path?host=stale#fragment").unwrap();
     let name = "Alice.DHTTP.NET";
     let addresses = [
         EndpointAddr::direct("192.0.2.1:443".parse().unwrap()),
@@ -19,8 +20,10 @@ fn publication_and_withdrawal_each_carry_one_signed_e_record() {
         let owner = crate::support::owner(name, ski, vec![ClientAuth, ServerAuth]);
         for addrs in [addresses.to_vec(), vec![]] {
             let (url, bytes) = service.publish_request(addrs.clone(), &owner).unwrap();
-            assert_eq!(url.path(), "/api/v2/publish");
-            assert_eq!(url.query(), Some("host=alice.dhttp.net"));
+            assert_eq!(
+                url.as_str(),
+                "https://dns.example/api/v3/publish?host=alice.dhttp.net"
+            );
             let (tail, packet) = be_packet(
                 &bytes,
                 Some((&owner.cert_chain()[1..], &qtls::default_provider())),
@@ -51,6 +54,21 @@ fn rejects_mixed_address_families_before_signing() {
     );
     let err = service.publish_request(vec![mixed], &owner).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn oversized_signed_record_preserves_the_encoder_error() {
+    let service = H3NameService::with_server("https://dns.example").unwrap();
+    let owner = crate::support::endpoint("alice.dhttp.net", 1, 0);
+    let addr = EndpointAddr::direct("192.0.2.1:443".parse().unwrap());
+    // Fill RDATA with 12 bytes of metadata, the certificate and 7-byte IPv4
+    // endpoints so only the final signature pushes it over the wire limit.
+    let count = (u16::MAX as usize - owner.cert_chain()[0].len() - 12) / 7;
+    let error = service
+        .publish_request(vec![addr; count], &owner)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(error.to_string(), "DNS RDATA exceeds 65535 bytes");
 }
 
 #[test]

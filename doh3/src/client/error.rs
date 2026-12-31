@@ -1,29 +1,5 @@
 use std::io;
 
-#[derive(Debug, snafu::Snafu)]
-#[non_exhaustive]
-pub enum BuildError {
-    #[snafu(display("invalid DNS server URL"))]
-    InvalidUrl { source: url::ParseError },
-    #[snafu(display("DNS server origin must use https"))]
-    NotHttps,
-    #[snafu(display("DNS server origin must include a host"))]
-    MissingHost,
-    #[snafu(display("DNS server origin must not include credentials"))]
-    HasCredentials,
-    #[snafu(display("DNS server origin must not include a path, query, or fragment"))]
-    HasPathQueryOrFragment,
-    #[snafu(display("H3 DNS server origin must be outside dhttp.net"))]
-    DhttpOrigin,
-}
-
-#[derive(Debug, snafu::Snafu)]
-#[non_exhaustive]
-pub enum EncodeAuthorityError {
-    #[snafu(display("failed to encode DNS packet"))]
-    EncodePacket { source: io::Error },
-}
-
 pub(super) fn invalid_input(error: impl Into<dhttp::BoxError>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, error)
 }

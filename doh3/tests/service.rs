@@ -9,25 +9,51 @@ mod support {
 use support::authority as credentials;
 
 #[test]
-fn origin_validation_blocks_recursive_and_non_origin_urls() {
+fn server_url_parsing_preserves_url_errors() {
+    for url in ["not a URL", "https://", "https://dns.example:99999"] {
+        let error = H3NameService::with_server(url).unwrap_err();
+        assert_eq!(error, url::Url::parse(url).unwrap_err());
+    }
     for url in [
-        "not a URL",
-        "http://dns.example",
+        "https://dns.example:4433/",
+        "https://other-dhttp.net/",
+        "https://dns.example/api?x=1#fragment",
+    ] {
+        H3NameService::with_server(url).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn dhttp_rejects_invalid_request_origins() {
+    for url in ["http://dns.example", "https://user:pass@dns.example"] {
+        let service = H3NameService::with_server(url).unwrap();
+        let error = service
+            .resolve("alice.dhttp.net", None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    }
+}
+
+#[tokio::test]
+async fn rejects_dhttp_server_names_before_resolution() {
+    for url in [
         "https://dhttp.net/",
         "https://dns.dhttp.net/",
         "https://dns~/",
         "https://~/",
         "https://DNS.DHTTP.NET./",
         "https://DHTTP.NET./",
-        "https://dns.example/api",
-        "https://user:pass@dns.example",
-        "https://dns.example?x",
-        "https://dns.example#fragment",
+        "dhttp://DNS.DHTTP.NET/",
     ] {
-        assert!(H3NameService::with_server(url).is_err(), "{url}");
+        let service = H3NameService::with_server(url).unwrap();
+        let error = service
+            .resolve("alice.dhttp.net", None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("SystemDns"), "{error}");
     }
-    assert!(H3NameService::with_server("https://dns.example:4433/").is_ok());
-    assert!(H3NameService::with_server("https://other-dhttp.net/").is_ok());
 }
 
 #[tokio::test]
