@@ -5,7 +5,7 @@ use http::{
     header::{AGE, CACHE_CONTROL, DATE, EXPIRES},
 };
 
-use crate::client::cache::Freshness;
+use crate::client::util::Freshness;
 
 fn remaining(headers: &HeaderMap, ttl: u32) -> Option<Duration> {
     let received = Instant::now();

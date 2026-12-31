@@ -11,9 +11,9 @@ pub mod implementation;
 use implementation::*;
 
 mod unit {
-    mod cache;
     mod lookup;
     mod protocol;
     mod publish;
     mod records;
+    mod util;
 }

@@ -1,7 +1,7 @@
-pub(crate) mod cache;
 pub(crate) mod error;
 pub(crate) mod lookup;
 pub(crate) mod publish;
+pub(crate) mod util;
 
 use ddns::util::DHTTP_SUFFIX;
 pub use error::{BuildError, EncodeAuthorityError};
