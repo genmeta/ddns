@@ -14,7 +14,7 @@ use qtls::{CertificateDer, UnixTime};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-use super::{H3NameService, cache::Freshness, error::request_error};
+use super::{H3NameService, error::request_error, util::Freshness};
 use crate::{LOOKUP, MAX_LOOKUP_RESPONSE_BYTES, read_body_limited, verified_publisher};
 
 const LOOKUP_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
@@ -157,7 +157,7 @@ pub(crate) fn decode_lookup_response(
         if let RData::E(record) = answer.data {
             let addresses = record.filter(family);
             if !addresses.is_empty() {
-                let expire_at = freshness.and_then(|cache| cache.expire_at(answer.ttl));
+                let expire_at = freshness.and_then(|f| f.expire_at(answer.ttl));
                 let result = AddrResult {
                     addresses,
                     expire_at,

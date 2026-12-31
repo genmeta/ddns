@@ -1,7 +1,7 @@
 use std::{
     io,
     sync::Arc,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use ddns::{
@@ -9,13 +9,17 @@ use ddns::{
     io::{Class, Packet, RData, ResourceRecord},
 };
 use dhttp::H3ErrorCode;
+use http::{
+    HeaderMap,
+    header::{CACHE_CONTROL, DATE},
+};
 use qtls::SignatureScheme;
 
 use crate::{
     client::{
-        cache::Freshness,
         error::request_error,
         lookup::{decode_lookup_response, is_retryable},
+        util::Freshness,
     },
     support::endpoint,
 };
@@ -131,13 +135,10 @@ fn sequence_filter_uses_the_signing_certificate_even_when_the_record_disagrees()
 }
 
 fn freshness(start: Instant) -> Freshness {
-    let mut headers = http::HeaderMap::new();
-    let wall = SystemTime::UNIX_EPOCH;
-    headers.insert(
-        http::header::DATE,
-        httpdate::fmt_http_date(wall).parse().unwrap(),
-    );
-    headers.insert(http::header::CACHE_CONTROL, "max-age=120".parse().unwrap());
+    let mut headers = HeaderMap::new();
+    let wall = UNIX_EPOCH;
+    headers.insert(DATE, httpdate::fmt_http_date(wall).parse().unwrap());
+    headers.insert(CACHE_CONTROL, "max-age=120".parse().unwrap());
     Freshness::from_headers(&headers, start, start, wall).unwrap()
 }
 
@@ -155,13 +156,14 @@ fn a_repeated_host_replaces_its_addresses_and_expiration() {
         signed_with_ttl(&owner, E::new(true, 1u8.into(), None, current), 0),
     ];
     let body = Packet::answer_records(0, answers).to_bytes().unwrap();
-    let cache = freshness(Instant::now());
+    let freshness = freshness(Instant::now());
     let id = HostId::new(true, 1u8.into());
-    let hosts = decode_lookup_response(NAME, None, None, &body, roots, Some(&cache)).unwrap();
+    let hosts = decode_lookup_response(NAME, None, None, &body, roots, Some(&freshness)).unwrap();
     assert_eq!(hosts[&id][&None].addresses, current);
     assert_eq!(hosts[&id][&None].expire_at, None);
     let hosts =
-        decode_lookup_response(NAME, Some(Family::V4), None, &body, roots, Some(&cache)).unwrap();
+        decode_lookup_response(NAME, Some(Family::V4), None, &body, roots, Some(&freshness))
+            .unwrap();
     assert_eq!(hosts[&id][&None].addresses, current[..1]);
     assert_eq!(hosts[&id][&None].expire_at, None);
 }
