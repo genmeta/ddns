@@ -15,6 +15,7 @@ concurrency: ${{ github.ref_type == 'tag' && 'publish-crates-io' || github.run_i
 
 env:
   CARGO_TERM_COLOR: always
+  DHTTP_BOOTSTRAP_URL: ${{ vars.DHTTP_BOOTSTRAP_URL }}
 
 jobs:
   verify:
