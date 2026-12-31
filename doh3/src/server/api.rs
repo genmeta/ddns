@@ -14,13 +14,13 @@ use httpdate::fmt_http_date;
 use tokio::{io::AsyncWriteExt, time::Instant};
 use url::form_urlencoded;
 
-use super::Server;
+use super::NameServer;
 use crate::{
     CONTENT_TYPE, DNS_PACKET_LIMIT, LEASE, LOOKUP, MAX_LOOKUP_RESPONSE_BYTES, PUBLISH,
     read_body_limited,
 };
 
-impl Server {
+impl NameServer {
     pub(super) async fn publish(
         self: Arc<Self>,
         req: Request<Read>,
@@ -91,10 +91,18 @@ impl Server {
                 http::header::CONTENT_TYPE,
                 HeaderValue::from_static(CONTENT_TYPE),
             )
-            .set_header(DATE, http_date(date))
-            .set_header(LAST_MODIFIED, http_date(answer.modified_at.min(date)))
+            .set_header(DATE, fmt_http_date(date).parse().unwrap())
+            .set_header(
+                LAST_MODIFIED,
+                fmt_http_date(answer.modified_at.min(date)).parse().unwrap(),
+            )
             .set_header(CACHE_CONTROL, control.parse().unwrap())
-            .set_header(EXPIRES, http_date(date + Duration::from_secs(seconds)));
+            .set_header(
+                EXPIRES,
+                fmt_http_date(date + Duration::from_secs(seconds))
+                    .parse()
+                    .unwrap(),
+            );
             res.write_all(&body).await?;
             res.shutdown().await?;
             return Ok(());
@@ -128,13 +136,9 @@ fn parameters(uri: &Uri, path: &str) -> Result<(String, Option<VarInt>), StatusC
     Ok((host.ok_or(StatusCode::BAD_REQUEST)?, sequence))
 }
 
-fn http_date(time: SystemTime) -> HeaderValue {
-    fmt_http_date(time).parse().unwrap()
-}
-
 async fn finish(mut res: Response<Write>, status: StatusCode) -> Result<(), H3Error> {
     res.set_status(status)
-        .set_header(DATE, http_date(SystemTime::now()))
+        .set_header(DATE, fmt_http_date(SystemTime::now()).parse().unwrap())
         .set_header(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res.shutdown().await?;
     Ok(())

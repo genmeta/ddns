@@ -18,5 +18,5 @@ mod unit {
     mod records;
     mod service;
 
-    use service::Doh3;
+    use service::H3NameService;
 }

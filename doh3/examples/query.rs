@@ -1,6 +1,6 @@
 use clap::Parser;
 use ddns::Resolve;
-use doh3::Doh3;
+use doh3::H3NameService;
 
 mod support {
     pub mod network;
@@ -18,7 +18,7 @@ struct Options {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse();
-    let service = Doh3::with_server(&options.server_origin)?;
+    let service = H3NameService::with_server(&options.server_origin)?;
     network::init().await?;
     let result = service.resolve(&options.host, None, None).await?;
     for (id, bindings) in result {

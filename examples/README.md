@@ -60,7 +60,7 @@ before calling `serve`. The application owns the socket and listener.
 use dhttp::{AsServer, Router, Scope};
 
 let mut router = Router::default();
-doh3::Server::default().mount(&mut router)?;
+doh3::NameServer::default().mount(&mut router)?;
 origin.serve(router);
 origin.listen(Scope::Loopback).await?;
 ```

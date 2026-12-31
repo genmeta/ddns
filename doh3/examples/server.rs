@@ -3,7 +3,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use clap::Parser;
 use ddns::EndpointAddr;
 use dhttp::{AsServer, Endpoint, Router};
-use doh3::Server;
+use doh3::NameServer;
 use dquic::Dock;
 use qtls::{CertificateDer, PemObject, PrivateKeyDer};
 
@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dhttp::init().await?;
     let socket = Dock::global().use_socket(options.bind)?;
     let mut router = Router::default();
-    Server::default().mount(&mut router)?;
+    NameServer::default().mount(&mut router)?;
     origin.serve(router);
     origin.listen(scope).await?;
     println!("serving {} on {}", origin.name(), socket.address());

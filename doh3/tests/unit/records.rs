@@ -7,17 +7,17 @@ use ddns::{
 use dhttp::StatusCode;
 use tokio::time::{Instant, advance};
 
-use crate::{Server, support::endpoint};
+use crate::{NameServer, support::endpoint};
 
 const NAME: &str = "demo.dhttp.net";
 
-fn server_for(owners: &[&Endpoint]) -> Server {
-    Server {
-        publisher_roots: owners
+fn server_for(owners: &[&Endpoint]) -> NameServer {
+    NameServer {
+        root_certs: owners
             .iter()
             .map(|owner| owner.cert_chain()[1].clone())
             .collect(),
-        ..Server::default()
+        ..NameServer::default()
     }
 }
 
@@ -35,7 +35,11 @@ fn signed(owner: &Arc<Endpoint>, sequence: u8, ttl: u32, addresses: &[&str]) -> 
     rr
 }
 
-fn submit(server: &Server, owner: &Endpoint, rr: ResourceRecord) -> Result<Duration, StatusCode> {
+fn submit(
+    server: &NameServer,
+    owner: &Endpoint,
+    rr: ResourceRecord,
+) -> Result<Duration, StatusCode> {
     let body = Packet::answer_records(0, vec![rr]).to_bytes().unwrap();
     server.accept(NAME.into(), &owner.cert_chain()[0], &body)
 }
@@ -62,7 +66,7 @@ async fn shortest_selected_lease_bounds_the_answer_without_modifying_signed_reco
             .credential
             .as_ref()
             .unwrap()
-            .verify(record, &server.publisher_roots, &qtls::default_provider())
+            .verify(record, &server.root_certs, &qtls::default_provider())
             .unwrap();
     }
     let one = server.answer(NAME, Some(2u8.into())).unwrap();

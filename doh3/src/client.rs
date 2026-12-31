@@ -4,4 +4,4 @@ mod publish;
 mod service;
 
 pub use publish::EncodeAuthorityError;
-pub use service::{BuildError, Doh3};
+pub use service::{BuildError, H3NameService};

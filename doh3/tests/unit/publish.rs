@@ -6,7 +6,7 @@ use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, CodeSigning, ServerAuth};
 fn publication_and_withdrawal_each_carry_one_signed_e_record() {
     use ddns::io::{RData, be_packet};
 
-    let service = Doh3::with_server("https://dns.example").unwrap();
+    let service = H3NameService::with_server("https://dns.example").unwrap();
     let name = "Alice.DHTTP.NET";
     let addresses = [
         EndpointAddr::direct("192.0.2.1:443".parse().unwrap()),
@@ -40,7 +40,7 @@ fn publication_and_withdrawal_each_carry_one_signed_e_record() {
 
 #[test]
 fn rejects_mixed_address_families_before_signing() {
-    let service = Doh3::with_server("https://dns.example").unwrap();
+    let service = H3NameService::with_server("https://dns.example").unwrap();
     let owner = crate::support::endpoint("alice.dhttp.net", 1, 0);
     let mixed = EndpointAddr::mediate(
         "[::1]:443".parse().unwrap(),
@@ -52,7 +52,7 @@ fn rejects_mixed_address_families_before_signing() {
 
 #[test]
 fn publishing_and_withdrawing_require_the_same_owner_credentials() {
-    let service = Doh3::with_server("https://dns.example").unwrap();
+    let service = H3NameService::with_server("https://dns.example").unwrap();
     let name = "alice.dhttp.net";
     let addr = EndpointAddr::direct("192.0.2.1:443".parse().unwrap());
     let malformed = crate::support::owner(name, "invalid", vec![ClientAuth, ServerAuth]);
@@ -82,7 +82,7 @@ fn publishing_and_withdrawing_require_the_same_owner_credentials() {
 fn publication_groups_more_than_255_addresses_in_one_record() {
     use ddns::io::{RData, be_packet};
 
-    let service = Doh3::with_server("https://dns.example").unwrap();
+    let service = H3NameService::with_server("https://dns.example").unwrap();
     let owner = crate::support::endpoint("alice.dhttp.net", 1, 0);
     let addr = EndpointAddr::direct("192.0.2.1:443".parse().unwrap());
     let (_, bytes) = service.publish_request(vec![addr; 256], &owner).unwrap();

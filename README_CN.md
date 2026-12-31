@@ -103,7 +103,7 @@ E 记录提供候选地址，实际可达性仍由连接层验证；[DQuic](http
 | --- | --- | --- |
 | `ddns` | `dyns` | `E`、`io::Packet`、`Resolve`、`Publish` 和地址筛选 |
 | `dmns` | `dmns` | `MulticastNameService::with(answer, roots, provider)` 负责局域网查询与应答 |
-| `doh3` | `doh3` | `Doh3::with_server(url)` 通过 HTTP/3 查询和发布签名记录，`Server::mount` 挂载内存服务端 |
+| `doh3` | `doh3` | `H3NameService::with_server(url)` 通过 HTTP/3 查询和发布签名记录，`NameServer::mount` 挂载内存服务端 |
 
 在 Tokio 运行时中创建一个 mDNS 实例，传入查询记录的闭包，再按系统网卡索引和本地 IP 加入组播。
 使用 HTTP/3 时，[构建前设置](examples/README.md) `DHTTP_BOOTSTRAP_URL`，应用启动时[初始化 dhttp](doh3/examples/support/network.rs) 一次。
@@ -112,14 +112,14 @@ E 记录提供候选地址，实际可达性仍由连接层验证；[DQuic](http
 ```rust
 use ddns::{Publish, Resolve};
 use dmns::MulticastNameService;
-use doh3::Doh3;
+use doh3::H3NameService;
 
 let servname = "alice.smith.dhttp.net";
 let mdns = MulticastNameService::with(|_, _, _| None, roots, provider)?;
 mdns.join(ifindex, ip)?;
 let lan = mdns.resolve(servname, None, None).await?;
 
-let doh3 = Doh3::with_server("https://ddns.genmeta.net")?;
+let doh3 = H3NameService::with_server("https://ddns.genmeta.net")?;
 let anonymous = doh3.resolve(servname, None, None).await?;
 let named = doh3.resolve(servname, family, Some(caller.clone())).await?;
 let lease = doh3.publish(addrs, owner.clone()).await?;
@@ -153,7 +153,7 @@ LLA 和 ULA 共存时，服务为每个地址调用一次闭包，将返回的�
 返回包含最终组播名称及可选签名的 E 记录 `ResourceRecord`，或返回 `None` 保持静默。
 接收端用传入的根证书和 provider 验证签名与身份后再提取地址。无签名记录仍可用于发现。
 
-`Doh3` 和 `Server` 使用 `publisher_roots` 验证 E 记录，默认信任内置的 DHTTP 根证书。dhttp 负责传输加解密和连接复用。
+`H3NameService` 和 `NameServer` 使用 `root_certs` 验证 E 记录，默认信任内置的 DHTTP 根证书。dhttp 负责传输加解密和连接复用。
 [服务端](doh3/examples/server.rs)校验发布者对域名的权限，将各发布者签好的 E 记录合并到一份 DNS 应答中。
 查询端逐条验证 `ResourceRecord.credential`，并从各自的叶证书提取 `HostId`。
 `caller` 和 `owner` 均为 `Arc<ddns::Endpoint>`。持有主证书的 `owner` 将完整地址列表签成一条 E 记录。

@@ -1,7 +1,7 @@
 use std::io::ErrorKind;
 
 use ddns::{Endpoint, EndpointAddr, Publish, Resolve};
-use doh3::Doh3;
+use doh3::H3NameService;
 
 mod support {
     pub mod authority;
@@ -24,15 +24,15 @@ fn origin_validation_blocks_recursive_and_non_origin_urls() {
         "https://dns.example?x",
         "https://dns.example#fragment",
     ] {
-        assert!(Doh3::with_server(url).is_err(), "{url}");
+        assert!(H3NameService::with_server(url).is_err(), "{url}");
     }
-    assert!(Doh3::with_server("https://dns.example:4433/").is_ok());
-    assert!(Doh3::with_server("https://other-dhttp.net/").is_ok());
+    assert!(H3NameService::with_server("https://dns.example:4433/").is_ok());
+    assert!(H3NameService::with_server("https://other-dhttp.net/").is_ok());
 }
 
 #[tokio::test]
 async fn rejects_invalid_names_without_network_initialization() {
-    let service = Doh3::with_server("https://dns.example/").unwrap();
+    let service = H3NameService::with_server("https://dns.example/").unwrap();
     for name in [
         "dns.example",
         "printer.local",
@@ -61,7 +61,7 @@ async fn rejects_invalid_names_without_network_initialization() {
 
 #[tokio::test]
 async fn invalid_addresses_and_credentials_never_cause_withdrawal() {
-    let service = Doh3::with_server("https://dns.example/").unwrap();
+    let service = H3NameService::with_server("https://dns.example/").unwrap();
     let name = "alice.dhttp.net";
     let primary = credentials::endpoint(name, 1, 0);
     let secondary = credentials::endpoint(name, 1, 1);

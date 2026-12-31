@@ -8,14 +8,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub use client::{BuildError, Doh3, EncodeAuthorityError};
+pub use client::{BuildError, EncodeAuthorityError, H3NameService};
 use ddns::{
     HostId, VarInt,
     io::{Class, RData, ResourceRecord},
 };
 use qtls::{CertificateDer, ServerName};
 use rustls::{client::verify_server_name, server::ParsedCertificate};
-pub use server::Server;
+pub use server::NameServer;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use x509_parser::{
     certificate::X509Certificate, extensions::ParsedExtension,
