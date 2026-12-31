@@ -1,13 +1,12 @@
 use std::{
     env, fs,
-    io::ErrorKind,
     time::{Duration, Instant},
 };
 
 use ddns::{EndpointAddr, Family, HostId, Publish, Resolve, io::be_packet};
 use dhttp::{ArcH3Endpoint, AsClient, AsServer, Router, Scope, StatusCode};
 use doh3::{H3NameService, NameServer};
-use dquic::Dock;
+use dquic::{Dock, RootCerts};
 use http::header::{CACHE_CONTROL, DATE, EXPIRES, LAST_MODIFIED};
 use httpdate::parse_http_date;
 use qtls::{CertificateDer, PemObject};
@@ -40,8 +39,12 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
     let roots = CertificateDer::pem_slice_iter(&ca)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    qtls::RootCerts::set(roots.clone()).unwrap();
+    RootCerts::set(roots.clone()).unwrap();
     dhttp::init().await.unwrap();
+    assert_eq!(
+        RootCerts::certificates().unwrap().as_ref(),
+        roots.as_slice()
+    );
 
     let socket = Dock::global()
         .ephemeral_socket("127.0.0.1:0".parse().unwrap())
@@ -51,16 +54,14 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
     let alice = credentials::load(&root, "alice", ALICE);
     let bob = credentials::load(&root, "bob", BOB);
     let renewed = credentials::load(&root, "renewed", ALICE);
-    let mut server = NameServer::default();
-    server.root_certs = roots.clone();
     let mut router = Router::default();
-    server.mount(&mut router).unwrap();
+    NameServer::default().mount(&mut router).unwrap();
     origin.serve(router);
     origin.listen(Scope::Loopback).await.unwrap();
 
     // No manual resolver entry. The HTTP origin goes through SystemDns.
     let url = format!("https://localhost:{}", address.port());
-    let mut service = H3NameService::with_server(&url).unwrap();
+    let service = H3NameService::with_server(&url).unwrap();
     let expected = [
         EndpointAddr::direct("192.0.2.10:4433".parse().unwrap()),
         EndpointAddr::direct("192.0.2.11:4433".parse().unwrap()),
@@ -72,12 +73,6 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
         .await
         .unwrap();
     assert_eq!(lease, Duration::from_secs(300));
-    // Trusting the test CA for the connection does not authorize its publishers.
-    assert_eq!(
-        service.resolve(ALICE, None, None).await.unwrap_err().kind(),
-        ErrorKind::InvalidData
-    );
-    service.root_certs = roots.clone();
     let found = service
         .resolve("ALICE.DHTTP.NET.:1", Some(Family::V4), None)
         .await

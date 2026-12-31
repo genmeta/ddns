@@ -153,7 +153,8 @@ LLA 和 ULA 共存时，服务为每个地址调用一次闭包，将返回的�
 返回包含最终组播名称及可选签名的 E 记录 `ResourceRecord`，或返回 `None` 保持静默。
 接收端用传入的根证书和 provider 验证签名与身份后再提取地址。无签名记录仍可用于发现。
 
-`H3NameService` 和 `NameServer` 使用 `root_certs` 验证 E 记录，默认信任内置的 DHTTP 根证书。dhttp 负责传输加解密和连接复用。
+`H3NameService` 和 `NameServer` 通过 `dquic::RootCerts::certificates()` 读取与 HTTP/3 共用的全局根证书来验证 E 记录。
+`dhttp::init()` 默认加载内置的 DHTTP 根证书和系统根证书。如需自定义信任范围，在初始化前调用 `dquic::RootCerts::set(roots)`。
 [服务端](doh3/examples/server.rs)校验发布者对域名的权限，将各发布者签好的 E 记录合并到一份 DNS 应答中。
 查询端逐条验证 `ResourceRecord.credential`，并从各自的叶证书提取 `HostId`。
 `caller` 和 `owner` 均为 `Arc<ddns::Endpoint>`。持有主证书的 `owner` 将完整地址列表签成一条 E 记录。

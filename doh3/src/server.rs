@@ -8,26 +8,16 @@ use std::{
     time::Duration,
 };
 
-use dhttp::{CertificateDer, Router};
+use dhttp::Router;
 use records::RecordSet;
 use tokio::time::sleep;
 
 use crate::{LOOKUP, PUBLISH, TTL};
 
 /// An in-memory authority for signed E records. Each mounted server owns its leases.
+#[derive(Default)]
 pub struct NameServer {
-    /// Trust anchors for publications, independent of the H3 transport roots.
-    pub root_certs: Vec<CertificateDer<'static>>,
     pub(crate) names: Mutex<HashMap<String, RecordSet>>,
-}
-
-impl Default for NameServer {
-    fn default() -> Self {
-        Self {
-            root_certs: vec![CertificateDer::from(dhttp::DHTTP_ROOT_CA_DER)],
-            names: Mutex::default(),
-        }
-    }
 }
 
 impl NameServer {

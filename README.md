@@ -159,8 +159,10 @@ credential, or `None` for silence. The receiver verifies signed records against
 the supplied roots and provider before accepting their addresses and host IDs.
 Unsigned records remain discovery hints.
 
-`H3NameService` and `NameServer` verify E records with `root_certs`, which defaults to
-the embedded DHTTP root. dhttp handles encryption and connection reuse.
+`H3NameService` and `NameServer` verify E records using the same process-wide roots
+as HTTP/3, read from `dquic::RootCerts::certificates()`. By default, `dhttp::init()`
+loads the embedded DHTTP root and system roots. To supply a custom trust store,
+call `dquic::RootCerts::set(roots)` before initialization.
 The [origin](doh3/examples/server.rs) authorizes publisher names and
 returns one DNS response containing the original signed E records. The resolver
 verifies each `ResourceRecord.credential` and derives the `HostId` from its leaf

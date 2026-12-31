@@ -9,6 +9,7 @@ use dhttp::{
     H3Error, HeaderName, HeaderValue, Read, RemoteAuthority, Request, Response, StatusCode, Uri,
     Write,
 };
+use dquic::RootCerts;
 use http::header::{CACHE_CONTROL, DATE, EXPIRES, LAST_MODIFIED};
 use httpdate::fmt_http_date;
 use tokio::{io::AsyncWriteExt, time::Instant};
@@ -50,7 +51,10 @@ impl NameServer {
             }
             Err(err) => return Err(err.into()),
         };
-        match self.accept(name, &peer.certificates()[0], &body) {
+        let Ok(roots) = RootCerts::certificates() else {
+            return finish(res, StatusCode::INTERNAL_SERVER_ERROR).await;
+        };
+        match self.accept(name, &peer.certificates()[0], &body, &roots) {
             Ok(lease) => {
                 res.set_header(
                     HeaderName::from_static(LEASE),

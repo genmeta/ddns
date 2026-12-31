@@ -14,6 +14,7 @@ keywords = ["dhttp", "dns", "http3"]
 [dependencies]
 ddns.workspace = true
 dhttp = "0.9"
+dquic = "0.14"
 http = "1"
 httpdate = "1"
 qtls.workspace = true
@@ -26,7 +27,6 @@ x509-parser.workspace = true
 
 [dev-dependencies]
 clap.workspace = true
-dquic = "0.14"
 rcgen.workspace = true
 rustls-pki-types.workspace = true
 scopeguard = "1"

@@ -10,6 +10,7 @@ use ddns::{
     io::{RData, be_packet},
 };
 use dhttp::{ArcH3Endpoint, AsClient, H3Error, H3ErrorCode, StatusCode};
+use dquic::RootCerts;
 use qtls::{CertificateDer, UnixTime};
 use tokio::io::AsyncWriteExt;
 use url::Url;
@@ -49,12 +50,13 @@ impl Resolve for H3NameService {
                 .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
             match result {
                 Ok(Some((body, freshness))) => {
+                    let roots = RootCerts::certificates().map_err(io::Error::other)?;
                     return parse_response(
                         &host,
                         family,
                         sequence,
                         &body,
-                        &self.root_certs,
+                        &roots,
                         freshness.as_ref(),
                     );
                 }

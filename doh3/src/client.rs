@@ -5,15 +5,12 @@ pub(crate) mod util;
 
 use ddns::util::DHTTP_SUFFIX;
 pub use error::{BuildError, EncodeAuthorityError};
-use qtls::CertificateDer;
 use url::Url;
 
 /// A DDNS origin. The application initializes dhttp once. Each operation supplies its own identity.
 #[derive(Debug, Clone)]
 pub struct H3NameService {
     server: Url,
-    /// Trust anchors for E record publishers. An empty list trusts no publisher.
-    pub root_certs: Vec<CertificateDer<'static>>,
 }
 
 impl H3NameService {
@@ -34,10 +31,7 @@ impl H3NameService {
         if host.ends_with('~') || host == &DHTTP_SUFFIX[1..] || host.ends_with(DHTTP_SUFFIX) {
             return Err(BuildError::DhttpOrigin);
         }
-        Ok(Self {
-            server,
-            root_certs: vec![CertificateDer::from(dhttp::DHTTP_ROOT_CA_DER)],
-        })
+        Ok(Self { server })
     }
 
     fn url(&self, path: &str, host: &str) -> Url {
