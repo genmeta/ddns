@@ -37,6 +37,7 @@ impl NameServer {
         host: String,
         peer: &CertificateDer<'_>,
         body: &[u8],
+        roots: &[CertificateDer<'_>],
     ) -> Result<Duration, StatusCode> {
         let ([], mut packet) = be_packet(body, None).map_err(|_| StatusCode::BAD_REQUEST)? else {
             return Err(StatusCode::BAD_REQUEST);
@@ -57,9 +58,8 @@ impl NameServer {
         if !record.name.equal(&host) || record.credential.as_ref().map(|c| &c.cert) != Some(peer) {
             return Err(StatusCode::FORBIDDEN);
         }
-        let publisher =
-            Publisher::from_verified(&record, &self.root_certs, UnixTime::now().as_secs())
-                .ok_or(StatusCode::FORBIDDEN)?;
+        let publisher = Publisher::from_verified(&record, roots, UnixTime::now().as_secs())
+            .ok_or(StatusCode::FORBIDDEN)?;
         let id = publisher.id();
         if id != data.host_id() {
             return Err(StatusCode::FORBIDDEN);
