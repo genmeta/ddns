@@ -17,7 +17,7 @@ use crate::{LOOKUP, PUBLISH, TTL};
 /// An in-memory authority for signed E records. Each mounted server owns its leases.
 #[derive(Default)]
 pub struct NameServer {
-    pub(crate) names: Mutex<HashMap<String, RecordSet>>,
+    names: Mutex<HashMap<String, RecordSet>>,
 }
 
 impl NameServer {
