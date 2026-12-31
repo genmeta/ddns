@@ -116,11 +116,12 @@ fn server_rejects_unauthorized_publishers_for_updates_and_withdrawals() {
 
     let client = H3NameService::with_server("https://dns.example").unwrap();
     let addr = EndpointAddr::direct("192.0.2.1:443".parse().unwrap());
+    let ski = format!("1:0:{}", "0123456789abcdef".repeat(4));
     for owner in [
-        endpoint(NAME, 1, 1),
+        crate::support::owner(NAME, &ski, vec![ClientAuth]),
+        crate::support::owner(NAME, &ski, vec![ServerAuth]),
+        crate::support::owner(NAME, &ski, vec![]),
         crate::support::owner(NAME, "invalid", vec![ClientAuth, ServerAuth]),
-        crate::support::owner(NAME, "1:0:Alice", vec![ServerAuth]),
-        crate::support::owner(NAME, "1:0:Alice", vec![]),
     ] {
         let server = server_for(&[&owner]);
         for addrs in [vec![addr], vec![]] {

@@ -12,7 +12,7 @@ fn remaining(headers: &HeaderMap, ttl: u32) -> Option<Duration> {
     let delay = Duration::from_millis(250);
     let wall = UNIX_EPOCH + Duration::from_secs(100);
     Freshness::from_headers(headers, received - delay, received, wall)?
-        .expire_at(ttl)
+        .expire_at(ttl, wall + Duration::from_secs(300))
         .map(|deadline| deadline.duration_since(received))
 }
 

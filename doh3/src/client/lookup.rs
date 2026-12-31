@@ -15,7 +15,7 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use super::{H3NameService, error::request_error, util::Freshness};
-use crate::{LOOKUP, MAX_LOOKUP_RESPONSE_BYTES, read_body_limited, verified_publisher};
+use crate::{LOOKUP, MAX_LOOKUP_RESPONSE_BYTES, publisher::Publisher, read_body_limited};
 
 const LOOKUP_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const LOOKUP_REQUEST_ATTEMPTS: usize = 3;
@@ -145,10 +145,10 @@ pub(crate) fn parse_response(
     let mut verified = packet.header.answers_count == 0;
     let mut hosts = HashMap::<HostId, AddrByIp>::new();
     for answer in packet.answers {
-        let Some(publisher) = verified_publisher(&answer, roots, now) else {
+        let Some(publisher) = Publisher::from_verified(&answer, roots, now) else {
             continue;
         };
-        let id = publisher.id;
+        let id = publisher.id();
         verified = true;
         if !answer.name.equal(name) || sequence.is_some_and(|seq| seq != id.sequence()) {
             continue;
@@ -156,7 +156,8 @@ pub(crate) fn parse_response(
         if let RData::E(record) = answer.data {
             let addresses = record.filter(family);
             if !addresses.is_empty() {
-                let expire_at = freshness.and_then(|f| f.expire_at(answer.ttl));
+                let expire_at =
+                    freshness.and_then(|f| f.expire_at(answer.ttl, publisher.valid_until()));
                 let result = AddrResult {
                     addresses,
                     expire_at,
