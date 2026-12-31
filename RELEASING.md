@@ -17,19 +17,17 @@ three-component version in its `Cargo.toml`.
 ## Select and publish versions
 
 1. Update the changed packages' versions and their entries in `CHANGELOG.md`.
-   Leave unchanged packages at their existing versions. `doh3` has
-   `publish = false` until its migration is complete. Remove that setting
-   when it is ready for its first release.
+   Leave unchanged packages at their existing versions.
 2. Push the release commit. To preview it, select the branch under
    [Actions → Publish crates.io → Run workflow](https://github.com/genmeta/ddns/actions/workflows/publish-crates.yml)
    or run `gh workflow run publish-crates.yml --ref main`. The preview checks
    pending versions without uploading them.
 3. Tag the verified commit and push the tag. For example, for the first
-   release with `dyns` 0.12.0, run the following commands.
+   release of `doh3`, run the following commands.
 
 ```sh
-git tag -a v0.12.0.0 -m "Release dyns 0.12.0 and dmns 0.3.0"
-git push origin v0.12.0.0
+git tag -a v0.12.0.1 -m "Release doh3 0.1.0"
+git push origin v0.12.0.1
 ```
 
 The workflow reads Cargo metadata at the tagged commit and checks each
@@ -57,15 +55,18 @@ crate after its first publication. Both `dyns` and `dmns` now require it.
 
 ## Local checks
 
-Pull requests and pushes to `main` check all enabled packages. From a clean
-checkout with the default crates.io registry, run the current checks locally.
+Pull requests and pushes to `main` check all enabled packages. The workflow
+reads `DHTTP_BOOTSTRAP_URL` from GitHub Actions variables. For local checks,
+[set it in your shell](examples/README.md) and use a clean checkout with the
+default crates.io registry.
 
 ```sh
 rustup toolchain install nightly --profile minimal --component rustfmt,clippy
-cargo +nightly fmt -p dyns -p dmns -- --check
-cargo +nightly clippy -p dyns -p dmns --all-targets -- -D warnings
-cargo +nightly test -p dyns -p dmns --all-targets
-cargo +nightly package -p dyns -p dmns
+cargo +nightly fmt --all -- --check
+cargo +nightly clippy --workspace --all-targets -- -D warnings
+cargo +nightly test --workspace --all-targets
+cargo +nightly package --workspace
+cargo +nightly publish --dry-run -p doh3
 ```
 
 With local UDP multicast available, also run

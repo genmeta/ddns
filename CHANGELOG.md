@@ -1,6 +1,15 @@
 # Changelog
 
-## dyns 0.12.0 - Unreleased
+## doh3 0.1.0 - Unreleased
+
+### Added
+
+- `H3NameService` resolves, publishes and withdraws signed E records over HTTP/3.
+  Set `DHTTP_BOOTSTRAP_URL` before building with `dhttp` 0.9.
+- `NameServer::mount` serves records from memory and limits HTTP cache lifetimes
+  to the earliest lease expiry in each answer.
+
+## dyns 0.12.0 - 2026-12-30
 
 ### Changed
 
@@ -12,7 +21,7 @@
 - `DhttpNameExt::full_name` and `short_name` validate and normalize bare names,
   shorthand and full DHTTP names to forms such as `alice.dhttp.net` and `alice~`.
 
-## dmns 0.3.0 - Unreleased
+## dmns 0.3.0 - 2026-12-30
 
 ### Changed
 
