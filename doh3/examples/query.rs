@@ -20,9 +20,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse();
     let service = Doh3::with_server(&options.server_origin)?;
     network::init().await?;
-    let result = service.resolve(&options.host, None, None).await;
-    dhttp::shutdown().await?;
-    for (id, bindings) in result? {
+    let result = service.resolve(&options.host, None, None).await?;
+    for (id, bindings) in result {
         for address in bindings.into_values().flat_map(|result| result.addresses) {
             println!(
                 "primary={} sequence={} {address}",

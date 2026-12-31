@@ -15,6 +15,8 @@ fn origin_validation_blocks_recursive_and_non_origin_urls() {
         "http://dns.example",
         "https://dhttp.net/",
         "https://dns.dhttp.net/",
+        "https://dns~/",
+        "https://~/",
         "https://DNS.DHTTP.NET./",
         "https://DHTTP.NET./",
         "https://dns.example/api",
@@ -67,10 +69,12 @@ async fn invalid_addresses_and_credentials_never_cause_withdrawal() {
     let wrong_key = Endpoint::new(
         name,
         primary.cert_chain().to_vec(),
-        rustls_pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        qtls::load_private_key(
+            rustls_pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap(),
         vec![1],
-    )
-    .unwrap();
+    );
     let address = EndpointAddr::direct("192.0.2.10:4433".parse().unwrap());
     let mixed = EndpointAddr::Mediate {
         agent: "[::1]:443".parse().unwrap(),

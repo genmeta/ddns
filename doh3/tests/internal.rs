@@ -4,15 +4,19 @@ mod support {
     pub use authority::{endpoint, leaf_with_ski, owner};
 }
 
-// Compile the private handlers with their tests, keeping them out of the public API.
-pub mod unit {
-    mod ext {
-        include!("../src/ext.rs");
-    }
+// Compile the private implementation with its tests without exposing test hooks.
+#[path = "../src/lib.rs"]
+pub mod implementation;
+
+use implementation::*;
+
+mod unit {
+    mod cache;
     mod lookup;
+    mod protocol;
     mod publish;
+    mod records;
     mod service;
 
-    use service::read_body_limited;
-    pub use service::{BuildError, Doh3};
+    use service::Doh3;
 }

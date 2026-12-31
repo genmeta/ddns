@@ -4,16 +4,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bytes::Bytes;
 use ddns::{
     DhttpNameExt, E, Endpoint, EndpointAddr, Publish, Signer,
     io::{Class, Packet, RData, ResourceRecord},
 };
-use http_body_util::Full;
+use dhttp::{AsClient, HeaderValue};
+use tokio::io::AsyncWriteExt;
+use url::Url;
 
-use super::{Doh3, ext::EndpointExt, read_body_limited};
+use super::{Doh3, service::request_error};
+use crate::{CONTENT_TYPE, DNS_PACKET_LIMIT, LEASE, PUBLISH, TTL, read_body_limited};
 
-const DNS_PACKET_LIMIT: usize = u16::MAX as usize;
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 const STATUS_BODY_LIMIT: usize = 4096;
 
@@ -35,19 +36,26 @@ impl Publish for Doh3 {
         owner: Arc<Endpoint>,
     ) -> io::Result<Duration> {
         let empty = addrs.is_empty();
-        let request = self.publish_request(addrs, &owner)?;
+        let (url, body) = self.publish_request(addrs, &owner)?;
         tokio::time::timeout(PUBLISH_TIMEOUT, async {
-            let response = owner.send(request).await?;
-            let status = response.status();
+            let (mut request, response) = owner.post(url.as_str()).await.map_err(request_error)?;
+            request.set_header(
+                http::header::CONTENT_TYPE,
+                HeaderValue::from_static(CONTENT_TYPE),
+            );
+            request.write_all(&body).await?;
+            request.shutdown().await?;
+            response.head_ready().await?;
+            let status = response.status()?;
             if status != http::StatusCode::OK {
-                let body = read_body_limited(response.into_body(), STATUS_BODY_LIMIT).await?;
+                let body = read_body_limited(response, STATUS_BODY_LIMIT).await?;
                 let message = String::from_utf8_lossy(&body);
                 return Err(io::Error::other(format!(
                     "DDNS publish returned {status} {}",
                     message.trim()
                 )));
             }
-            publish_lease(response.headers(), empty)
+            publish_lease(&response.headers()?, empty)
         })
         .await
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
@@ -59,7 +67,7 @@ impl Doh3 {
         &self,
         addrs: Vec<EndpointAddr>,
         owner: &Arc<Endpoint>,
-    ) -> io::Result<http::Request<Full<Bytes>>> {
+    ) -> io::Result<(Url, Vec<u8>)> {
         let name = owner.name();
         if !name.is_dhttp_name() {
             return Err(invalid_input("invalid DHTTP publisher name"));
@@ -72,13 +80,13 @@ impl Doh3 {
         if id.is_empty() {
             return Err(invalid_input(EncodeAuthorityError::InvalidSubjectId));
         }
-        if addrs.iter().any(|addr| !addr.is_usable()) {
+        if addrs.iter().any(|addr| !addr.is_valid()) {
             return Err(invalid_input("invalid DDNS endpoint address"));
         }
         let name = name.to_ascii_lowercase();
         // A withdrawal signs the same record with an empty address list.
         let data = RData::E(E::new(true, sequence, None, addrs));
-        let mut record = ResourceRecord::new(name.as_str(), Class::IN, 300, data);
+        let mut record = ResourceRecord::new(name.as_str(), Class::IN, TTL, data);
         let schemes = qtls::default_provider()
             .signature_verification_algorithms
             .supported_schemes();
@@ -95,11 +103,7 @@ impl Doh3 {
         if packet.len() > DNS_PACKET_LIMIT {
             return Err(invalid_input("DDNS publish packet exceeds 65535 bytes"));
         }
-        let url = self.url("/api/v2/publish", &name);
-        http::Request::post(url.as_str())
-            .header(http::header::CONTENT_TYPE, "application/octet-stream")
-            .body(Full::new(Bytes::from(packet)))
-            .map_err(invalid_input)
+        Ok((self.url(PUBLISH, &name), packet))
     }
 }
 
@@ -109,7 +113,7 @@ fn invalid_input(error: impl Into<dhttp::BoxError>) -> io::Error {
 
 fn publish_lease(headers: &http::HeaderMap, empty: bool) -> io::Result<Duration> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid or missing DDNS lease");
-    let mut values = headers.get_all("dhttp-dns-lease-millis").iter();
+    let mut values = headers.get_all(LEASE).iter();
     let value = values
         .next()
         .and_then(|v| v.to_str().ok())

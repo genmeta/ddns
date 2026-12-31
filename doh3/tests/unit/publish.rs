@@ -1,11 +1,10 @@
-include!("../../src/publish.rs");
+include!("../../src/client/publish.rs");
 
 use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, CodeSigning, ServerAuth};
 
-#[tokio::test]
-async fn publication_and_withdrawal_each_carry_one_signed_e_record() {
+#[test]
+fn publication_and_withdrawal_each_carry_one_signed_e_record() {
     use ddns::io::{RData, be_packet};
-    use http_body_util::BodyExt;
 
     let service = Doh3::with_server("https://dns.example").unwrap();
     let name = "Alice.DHTTP.NET";
@@ -16,13 +15,14 @@ async fn publication_and_withdrawal_each_carry_one_signed_e_record() {
     for (ski, sequence) in [("4294967296:Alice", 4_294_967_296u64), ("0:1:Alice", 0)] {
         let owner = crate::support::owner(name, ski, vec![ClientAuth, ServerAuth]);
         for addrs in [addresses.to_vec(), vec![]] {
-            let request = service.publish_request(addrs.clone(), &owner).unwrap();
-            assert_eq!(request.uri().query(), Some("host=alice.dhttp.net"));
-            for field in ["content-digest", "signature-input", "signature"] {
-                assert!(!request.headers().contains_key(field));
-            }
-            let bytes = request.into_body().collect().await.unwrap().to_bytes();
-            let (tail, packet) = be_packet(&bytes, Some(&owner.cert_chain()[1..])).unwrap();
+            let (url, bytes) = service.publish_request(addrs.clone(), &owner).unwrap();
+            assert_eq!(url.path(), "/api/v2/publish");
+            assert_eq!(url.query(), Some("host=alice.dhttp.net"));
+            let (tail, packet) = be_packet(
+                &bytes,
+                Some((&owner.cert_chain()[1..], &qtls::default_provider())),
+            )
+            .unwrap();
             assert!(tail.is_empty());
             assert!(packet.is_response());
             assert_eq!(packet.answers.len(), 1);
@@ -78,16 +78,14 @@ fn publishing_and_withdrawing_require_the_same_owner_credentials() {
     }
 }
 
-#[tokio::test]
-async fn publication_groups_more_than_255_addresses_in_one_record() {
+#[test]
+fn publication_groups_more_than_255_addresses_in_one_record() {
     use ddns::io::{RData, be_packet};
-    use http_body_util::BodyExt;
 
     let service = Doh3::with_server("https://dns.example").unwrap();
     let owner = crate::support::endpoint("alice.dhttp.net", 1, 0);
     let addr = EndpointAddr::direct("192.0.2.1:443".parse().unwrap());
-    let request = service.publish_request(vec![addr; 256], &owner).unwrap();
-    let bytes = request.into_body().collect().await.unwrap().to_bytes();
+    let (_, bytes) = service.publish_request(vec![addr; 256], &owner).unwrap();
     let (tail, packet) = be_packet(&bytes, None).unwrap();
     assert!(tail.is_empty());
     assert_eq!(packet.answers.len(), 1);

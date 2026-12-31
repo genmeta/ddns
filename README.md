@@ -87,19 +87,19 @@ For convenience, `.dhttp.net` can be replaced with `~`. For example:
 
 ## DNS Resolution
 
-Each package has its own release cycle. `dyns` and `dmns` use `dbasis` 2.0.x
-for endpoint identities and addresses. The HTTP/3 examples below depend on
-the pending `doh3` migration.
+Each package has its own release cycle. All three use `dbasis` 2.0.x
+for endpoint identities and addresses.
 
 | Rust library | Cargo package | API |
 | --- | --- | --- |
 | `ddns` | `dyns` | `E`, `io::Packet`, `Resolve`, `Publish` and address selection |
 | `dmns` | `dmns` | `MulticastNameService::with(answer, roots, provider)` resolves and answers local queries |
-| `doh3` | `doh3` | `Doh3::with_server(url)` resolves and publishes signed records over HTTP/3 |
+| `doh3` | `doh3` | `Doh3::with_server(url)` resolves and publishes signed records. `Server::mount` serves them from memory over HTTP/3 |
 
 In a Tokio runtime, create one mDNS service and join each local interface
-using its system index and IP address. For HTTP/3, [initialize dhttp](doh3/examples/support/network.rs) once
-and configure independent DNS resolution for the server.
+using its system index and IP address. For HTTP/3, set `DHTTP_BOOTSTRAP_URL`
+[before building](examples/README.md) and [initialize dhttp](doh3/examples/support/network.rs)
+once. Ordinary HTTPS origins such as `ddns.genmeta.net` use `SystemDns`.
 
 ```rust
 use ddns::{Publish, Resolve};
@@ -126,8 +126,9 @@ use `None` for unrestricted results.
 
 Each `AddrResult` contains `addresses: Vec<EndpointAddr>` and a cache deadline
 for the whole list, `expire_at: Option<Instant>`. `None` means the result is
-for this lookup only. `SystemDns` and mDNS always return `None`. DoH3 adds each
-record's TTL in seconds to the response time, with a zero TTL yielding `None`.
+for this lookup only. `SystemDns` and mDNS always return `None`. DoH3 limits each
+record to its signed TTL and the HTTP freshness lifetime, accounting for response
+age and transit time. Zero or missing cache lifetimes yield `None`.
 
 A successful H3 lookup with no matching address returns an empty collection.
 A timeout returns `TimedOut`. Malformed responses and failed verification of
@@ -158,15 +159,17 @@ credential, or `None` for silence. The receiver verifies signed records against
 the supplied roots and provider before accepting their addresses and host IDs.
 Unsigned records remain discovery hints.
 
-`Doh3` verifies E records with the roots configured in `qtls`. dhttp handles
-encryption and connection reuse. The origin authorizes publisher names and
+`Doh3` and `Server` verify E records with `publisher_roots`, which defaults to
+the embedded DHTTP root. dhttp handles encryption and connection reuse.
+The [origin](doh3/examples/server.rs) authorizes publisher names and
 returns one DNS response containing the original signed E records. The resolver
 verifies each `ResourceRecord.credential` and derives the `HostId` from its leaf
 certificate. `caller` and `owner` are shared `Arc<ddns::Endpoint>` values.
 A primary owner signs one E record with the complete address list. The
 application renews the lease or withdraws by signing an E record with an
-empty address list. When a certificate changes under the same name,
-dhttp 0.8 may reuse a connection authenticated with the previous certificate.
+empty address list. The signer must match the H3 client certificate. When
+rotating credentials under the same name, call
+`dhttp::ArcH3Endpoint::from(old_owner).dismiss()` before using the new identity.
 
 <p align="center">
   <img src="https://media.dhttp.net/img/ddns/ddns-e-record-en.jpg" width="720" alt="DDns resolves one name to E records and Endpoint Addresses for multiple endpoints">
