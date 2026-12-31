@@ -9,6 +9,7 @@ use httpdate::parse_http_date;
 /// HTTP freshness at receipt of the response headers, shared by all answers.
 pub(crate) struct Freshness {
     received: Instant,
+    wall: SystemTime,
     age: Duration,
     lifetime: Duration,
 }
@@ -59,14 +60,17 @@ impl Freshness {
         let age = apparent.max(age.checked_add(received - sent)?);
         Some(Self {
             received,
+            wall,
             age,
             lifetime,
         })
     }
 
-    pub(crate) fn expire_at(&self, ttl: u32) -> Option<Instant> {
+    pub(crate) fn expire_at(&self, ttl: u32, valid_until: SystemTime) -> Option<Instant> {
         let lifetime = self.lifetime.min(Duration::from_secs(ttl.into()));
-        let deadline = self.received.checked_add(lifetime.checked_sub(self.age)?)?;
+        let remaining = lifetime.checked_sub(self.age)?;
+        let validity = valid_until.duration_since(self.wall).ok()?;
+        let deadline = self.received.checked_add(remaining.min(validity))?;
         (deadline > Instant::now()).then_some(deadline)
     }
 }

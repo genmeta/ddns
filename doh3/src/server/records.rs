@@ -12,7 +12,7 @@ use qtls::UnixTime;
 use tokio::time::Instant;
 
 use super::NameServer;
-use crate::{TTL, verified_publisher};
+use crate::{TTL, publisher::Publisher};
 
 pub(crate) struct RecordSet {
     modified_at: SystemTime,
@@ -57,9 +57,11 @@ impl NameServer {
         if !record.name.equal(&host) || record.credential.as_ref().map(|c| &c.cert) != Some(peer) {
             return Err(StatusCode::FORBIDDEN);
         }
-        let publisher = verified_publisher(&record, &self.root_certs, UnixTime::now().as_secs())
-            .ok_or(StatusCode::FORBIDDEN)?;
-        if !publisher.can_publish || publisher.id != data.host_id() {
+        let publisher =
+            Publisher::from_verified(&record, &self.root_certs, UnixTime::now().as_secs())
+                .ok_or(StatusCode::FORBIDDEN)?;
+        let id = publisher.id();
+        if id != data.host_id() {
             return Err(StatusCode::FORBIDDEN);
         }
 
@@ -68,7 +70,7 @@ impl NameServer {
         let wall = SystemTime::now();
         if data.addresses().is_empty() {
             if let Some(set) = names.get_mut(&host) {
-                if set.hosts.remove(&publisher.id).is_some() {
+                if set.hosts.remove(&id).is_some() {
                     set.modified_at = wall;
                 }
                 if set.hosts.is_empty() {
@@ -80,7 +82,7 @@ impl NameServer {
         let ttl = Duration::from_secs(record.ttl.min(TTL).into());
         let ttl = ttl.min(
             publisher
-                .valid_until
+                .valid_until()
                 .duration_since(wall)
                 .unwrap_or_default(),
         );
@@ -93,7 +95,7 @@ impl NameServer {
         });
         set.modified_at = wall;
         set.hosts.insert(
-            publisher.id,
+            id,
             Lease {
                 record,
                 published_at: wall,

@@ -1,7 +1,7 @@
 use std::{
     io,
     sync::Arc,
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ddns::{
@@ -21,6 +21,7 @@ use crate::{
         lookup::{parse_response, should_retry},
         util::Freshness,
     },
+    publisher::MAX_SIGNATURE_AGE,
     support::endpoint,
 };
 
@@ -134,12 +135,27 @@ fn sequence_filter_uses_the_signing_certificate_even_when_the_record_disagrees()
     );
 }
 
-fn freshness(start: Instant) -> Freshness {
+fn freshness(start: Instant, wall: SystemTime) -> Freshness {
     let mut headers = HeaderMap::new();
-    let wall = UNIX_EPOCH;
     headers.insert(DATE, httpdate::fmt_http_date(wall).parse().unwrap());
     headers.insert(CACHE_CONTROL, "max-age=120".parse().unwrap());
     Freshness::from_headers(&headers, start, start, wall).unwrap()
+}
+
+#[test]
+fn cache_deadline_cannot_outlive_the_signature() {
+    let owner = endpoint(NAME, 1, 0);
+    let roots = &owner.cert_chain()[1..];
+    let address = "192.0.2.1:443".parse().unwrap();
+    let answer = signed(&owner, E::new(true, 1u8.into(), None, [address]));
+    let created = u64::from(answer.credential.as_ref().unwrap().signed_at);
+    let body = Packet::answer_records(0, vec![answer]).to_bytes().unwrap();
+    let start = Instant::now();
+    let wall = UNIX_EPOCH + Duration::from_secs(created + MAX_SIGNATURE_AGE - 30);
+    let freshness = freshness(start, wall);
+    let hosts = parse_response(NAME, None, None, &body, roots, Some(&freshness)).unwrap();
+    let result = &hosts[&HostId::new(true, 1u8.into())][&None];
+    assert_eq!(result.expire_at, Some(start + Duration::from_secs(30)));
 }
 
 #[test]
@@ -156,7 +172,7 @@ fn a_repeated_host_replaces_its_addresses_and_expiration() {
         signed_with_ttl(&owner, E::new(true, 1u8.into(), None, current), 0),
     ];
     let body = Packet::answer_records(0, answers).to_bytes().unwrap();
-    let freshness = freshness(Instant::now());
+    let freshness = freshness(Instant::now(), UNIX_EPOCH);
     let id = HostId::new(true, 1u8.into());
     let hosts = parse_response(NAME, None, None, &body, roots, Some(&freshness)).unwrap();
     assert_eq!(hosts[&id][&None].addresses, current);
@@ -168,38 +184,53 @@ fn a_repeated_host_replaces_its_addresses_and_expiration() {
 }
 
 #[test]
-fn hosts_with_the_same_name_and_sequence_keep_separate_addresses_and_expirations() {
+fn lookup_rejects_signers_without_both_publisher_usages() {
+    use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
+
+    let ski = format!("1:0:{}", "0123456789abcdef".repeat(4));
+    let address = "192.0.2.1:443".parse().unwrap();
+    for usages in [vec![ClientAuth], vec![ServerAuth], vec![]] {
+        let owner = crate::support::owner(NAME, &ski, usages);
+        let roots = &owner.cert_chain()[1..];
+        let answer = signed(&owner, E::new(true, 1u8.into(), None, [address]));
+        let body = Packet::answer_records(0, vec![answer]).to_bytes().unwrap();
+        assert_eq!(
+            parse_response(NAME, None, None, &body, roots, None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}
+
+#[test]
+fn only_authorized_hosts_keep_separate_addresses_and_expirations() {
     let shared = "192.0.2.1:443".parse().unwrap();
     let other = "192.0.2.2:443".parse().unwrap();
-    let primary = endpoint(NAME, 1, 0);
-    let secondary = endpoint(NAME, 1, 1);
+    let first = endpoint(NAME, 1, 0);
+    let second = endpoint(NAME, 2, 0);
+    let unauthorized = endpoint(NAME, 3, 1);
     let roots = [
-        primary.cert_chain()[1].clone(),
-        secondary.cert_chain()[1].clone(),
+        first.cert_chain()[1].clone(),
+        second.cert_chain()[1].clone(),
+        unauthorized.cert_chain()[1].clone(),
     ];
     let answers = vec![
-        signed_with_ttl(&primary, E::new(false, 0u8.into(), None, [shared]), 60),
-        signed(&secondary, E::new(false, 0u8.into(), None, [other, shared])),
+        signed_with_ttl(&first, E::new(true, 1u8.into(), None, [shared]), 60),
+        signed(&unauthorized, E::new(false, 3u8.into(), None, [other])),
+        signed(&second, E::new(true, 2u8.into(), None, [other, shared])),
     ];
     let body = Packet::answer_records(7, answers).to_bytes().unwrap();
     let start = Instant::now();
-    let freshness = freshness(start);
-    let hosts = parse_response(
-        NAME,
-        None,
-        Some(1u8.into()),
-        &body,
-        &roots,
-        Some(&freshness),
-    )
-    .unwrap();
+    let freshness = freshness(start, UNIX_EPOCH);
+    let hosts = parse_response(NAME, None, None, &body, &roots, Some(&freshness)).unwrap();
     assert_eq!(hosts.len(), 2);
-    let primary = &hosts[&HostId::new(true, 1u8.into())][&None];
-    let secondary = &hosts[&HostId::new(false, 1u8.into())][&None];
-    assert_eq!(primary.addresses, [shared]);
-    assert_eq!(secondary.addresses, [other, shared]);
-    assert_eq!(primary.expire_at, Some(start + Duration::from_secs(60)));
-    assert_eq!(secondary.expire_at, Some(start + Duration::from_secs(120)));
+    let first = &hosts[&HostId::new(true, 1u8.into())][&None];
+    let second = &hosts[&HostId::new(true, 2u8.into())][&None];
+    assert_eq!(first.addresses, [shared]);
+    assert_eq!(second.addresses, [other, shared]);
+    assert_eq!(first.expire_at, Some(start + Duration::from_secs(60)));
+    assert_eq!(second.expire_at, Some(start + Duration::from_secs(120)));
 }
 
 #[test]

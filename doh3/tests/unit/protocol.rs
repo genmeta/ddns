@@ -6,8 +6,8 @@ use ddns::{
 };
 
 use crate::{
-    MAX_SIGNATURE_AGE, MAX_SIGNATURE_CLOCK_SKEW, publisher_identity, read_body_limited,
-    verified_publisher,
+    publisher::{MAX_SIGNATURE_AGE, MAX_SIGNATURE_CLOCK_SKEW, Publisher},
+    read_body_limited,
 };
 
 #[tokio::test]
@@ -37,49 +37,40 @@ fn signature_time_window_accounts_for_skew_and_limits_age() {
     let created = u64::from(answer.credential.as_ref().unwrap().signed_at);
     let earliest = created - MAX_SIGNATURE_CLOCK_SKEW;
     let latest = created + MAX_SIGNATURE_AGE;
-    assert!(verified_publisher(&answer, roots, earliest - 1).is_none());
-    assert!(verified_publisher(&answer, roots, earliest).is_some());
-    assert!(verified_publisher(&answer, roots, latest).is_some());
-    assert!(verified_publisher(&answer, roots, latest + 1).is_none());
+    assert!(Publisher::from_verified(&answer, roots, earliest - 1).is_none());
+    assert!(Publisher::from_verified(&answer, roots, earliest).is_some());
+    assert!(Publisher::from_verified(&answer, roots, latest).is_some());
+    assert!(Publisher::from_verified(&answer, roots, latest + 1).is_none());
 }
 
-fn identity(params: &rcgen::CertificateParams) -> Option<(HostId, bool)> {
+fn identity(params: &rcgen::CertificateParams) -> Option<HostId> {
     let key = rcgen::KeyPair::generate().unwrap();
     let leaf = params.self_signed(&key).unwrap();
     let (_, cert) = x509_parser::parse_x509_certificate(leaf.der()).unwrap();
-    publisher_identity(&cert)
+    Publisher::identity(&cert)
 }
 
 #[test]
-fn publisher_identity_uses_the_subject_sequence_and_extended_key_usage() {
-    use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
-
+fn publisher_identity_uses_the_subject_sequence() {
     let sequence = VarInt::from_u64(4_294_967_296).unwrap();
     for ski in ["4294967296:Alice", "4294967296:1:Alice"] {
-        let mut params = crate::support::leaf_with_ski("demo.dhttp.net", ski);
-        params.extended_key_usages.push(ClientAuth);
-        assert_eq!(
-            identity(&params),
-            Some((HostId::new(false, sequence), false))
-        );
-        params.extended_key_usages.push(ServerAuth);
-        assert_eq!(identity(&params), Some((HostId::new(true, sequence), true)));
+        let params = crate::support::leaf_with_ski("demo.dhttp.net", ski);
+        assert_eq!(identity(&params), Some(HostId::new(true, sequence)));
     }
 }
 
 #[test]
 fn invalid_subject_key_identifiers_do_not_supply_a_host_id() {
-    let owner = "0123456789abcdef".repeat(4);
     for ski in [
         None,
-        Some(format!("4611686018427387904:0:{owner}")),
-        Some(format!("1:2:{owner}")),
-        Some(format!("1:0:{}", owner.to_ascii_uppercase())),
-        Some("1:0:abc".to_owned()),
-        Some(format!("1:0:{owner}:extra")),
+        Some("4611686018427387904:0:Alice"),
+        Some("invalid:Alice"),
+        Some("1:"),
+        Some("1:0:"),
+        Some("1:0:Alice:extra"),
     ] {
         let params = match ski {
-            Some(ski) => crate::support::leaf_with_ski("demo.dhttp.net", &ski),
+            Some(ski) => crate::support::leaf_with_ski("demo.dhttp.net", ski),
             None => rcgen::CertificateParams::new(vec!["demo.dhttp.net".into()]).unwrap(),
         };
         assert_eq!(identity(&params), None);
@@ -87,17 +78,10 @@ fn invalid_subject_key_identifiers_do_not_supply_a_host_id() {
 }
 
 #[test]
-fn legacy_certificates_without_extended_key_usage_require_a_unique_identifier() {
-    for (kind, primary) in [(0, true), (1, false)] {
-        let ski = format!("65536:{kind}:{}", "0123456789abcdef".repeat(4));
-        let mut params = crate::support::leaf_with_ski("demo.dhttp.net", &ski);
-        assert_eq!(
-            identity(&params),
-            Some((HostId::new(primary, 65536u32.into()), false))
-        );
-        params
-            .custom_extensions
-            .push(params.custom_extensions[0].clone());
-        assert_eq!(identity(&params), None);
-    }
+fn duplicate_subject_key_identifiers_are_rejected() {
+    let mut params = crate::support::leaf_with_ski("demo.dhttp.net", "1:Alice");
+    params
+        .custom_extensions
+        .push(params.custom_extensions[0].clone());
+    assert_eq!(identity(&params), None);
 }
