@@ -83,17 +83,16 @@ pub(crate) fn verified_publisher(
     let leaf = ParsedCertificate::try_from(&credential.cert).ok()?;
     verify_server_name(&leaf, &name).ok()?;
     let (_, cert) = x509_parser::parse_x509_certificate(&credential.cert).ok()?;
-    let id = publisher_host_id(&cert)?;
+    let (id, can_publish) = publisher_identity(&cert)?;
     let expires = u64::try_from(cert.validity().not_after.timestamp()).ok()?;
     Some(Publisher {
         id,
         valid_until: UNIX_EPOCH + Duration::from_secs(expires.min(created + MAX_SIGNATURE_AGE)),
-        // Legacy identities without explicit EKU remain readable only.
-        can_publish: id.is_primary() && cert.extended_key_usage().ok()?.is_some(),
+        can_publish,
     })
 }
 
-pub(crate) fn publisher_host_id(cert: &X509Certificate<'_>) -> Option<HostId> {
+pub(crate) fn publisher_identity(cert: &X509Certificate<'_>) -> Option<(HostId, bool)> {
     let extension = cert
         .get_extension_unique(&OID_X509_EXT_SUBJECT_KEY_IDENTIFIER)
         .ok()??;
@@ -108,7 +107,8 @@ pub(crate) fn publisher_host_id(cert: &X509Certificate<'_>) -> Option<HostId> {
     if fields.next().is_some() || third.unwrap_or(second).is_empty() {
         return None;
     }
-    let is_primary = match cert.extended_key_usage().ok()? {
+    let usage = cert.extended_key_usage().ok()?;
+    let is_primary = match &usage {
         Some(usage) => usage.value.client_auth && usage.value.server_auth,
         // Legacy certificates without EKU encode the role in sequence:kind:owner_hash.
         None => {
@@ -127,5 +127,9 @@ pub(crate) fn publisher_host_id(cert: &X509Certificate<'_>) -> Option<HostId> {
             }
         }
     };
-    Some(HostId::new(is_primary, sequence))
+    // Legacy identities without explicit EKU remain readable only.
+    Some((
+        HostId::new(is_primary, sequence),
+        is_primary && usage.is_some(),
+    ))
 }

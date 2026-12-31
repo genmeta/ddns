@@ -144,6 +144,20 @@ async fn per_request_identities_signed_publication_lookup_and_withdrawal() {
             assert_eq!(res.status().unwrap(), status);
             assert_eq!(res.headers().unwrap()[CACHE_CONTROL], "no-store");
         }
+        for host in [
+            "alice.smith",
+            "dhttp.net",
+            "alice.smith.dhttp.net.",
+            "*.smith.dhttp.net",
+        ] {
+            let (mut req, res) = anonymous
+                .post(format!("{url}/api/v2/publish?host={host}"))
+                .await
+                .unwrap();
+            req.shutdown().await.unwrap();
+            res.head_ready().await.unwrap();
+            assert_eq!(res.status().unwrap(), StatusCode::BAD_REQUEST);
+        }
         let publish = format!("{url}/api/v2/publish?host=alice.dhttp.net");
         let (mut req, res) = anonymous.post(publish.as_str()).await.unwrap();
         req.shutdown().await.unwrap();

@@ -7,7 +7,7 @@ use ddns::{
 use dhttp::StatusCode;
 use tokio::time::{Instant, advance};
 
-use crate::{NameServer, support::endpoint};
+use crate::{H3NameService, NameServer, support::endpoint};
 
 const NAME: &str = "demo.dhttp.net";
 
@@ -108,6 +108,29 @@ async fn replacement_resets_one_lease_and_expiry_cannot_remove_its_successor() {
         Duration::ZERO
     );
     assert!(server.answer(NAME, None).is_none());
+}
+
+#[test]
+fn server_rejects_unauthorized_publishers_for_updates_and_withdrawals() {
+    use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
+
+    let client = H3NameService::with_server("https://dns.example").unwrap();
+    let addr = EndpointAddr::direct("192.0.2.1:443".parse().unwrap());
+    for owner in [
+        endpoint(NAME, 1, 1),
+        crate::support::owner(NAME, "invalid", vec![ClientAuth, ServerAuth]),
+        crate::support::owner(NAME, "1:0:Alice", vec![ServerAuth]),
+        crate::support::owner(NAME, "1:0:Alice", vec![]),
+    ] {
+        let server = server_for(&[&owner]);
+        for addrs in [vec![addr], vec![]] {
+            let (_, body) = client.publish_request(addrs, &owner).unwrap();
+            assert_eq!(
+                server.accept(NAME.into(), &owner.cert_chain()[0], &body),
+                Err(StatusCode::FORBIDDEN)
+            );
+        }
+    }
 }
 
 #[test]
