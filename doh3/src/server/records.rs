@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use super::NameServer;
 use crate::{TTL, publisher::Publisher};
 
-pub(crate) struct RecordSet {
+pub(super) struct RecordSet {
     modified_at: SystemTime,
     hosts: HashMap<HostId, Lease>,
 }
@@ -133,14 +133,17 @@ impl NameServer {
         })
     }
 
-    pub(crate) fn cleanup(&self) {
+    /// Expire leases and return the number of names removed.
+    pub(crate) fn cleanup(&self) -> usize {
         let mut names = self.names.lock().unwrap();
+        let before = names.len();
         let now = Instant::now();
         let wall = SystemTime::now();
         names.retain(|_, set| {
             set.expire(now, wall);
             !set.hosts.is_empty()
         });
+        before - names.len()
     }
 }
 

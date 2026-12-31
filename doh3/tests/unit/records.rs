@@ -79,8 +79,7 @@ async fn shortest_selected_lease_bounds_the_answer_without_modifying_signed_reco
     assert_eq!(remaining.expires_at, one.expires_at);
     assert!(remaining.modified_at >= all.modified_at);
     advance(Duration::from_secs(180)).await;
-    server.cleanup();
-    assert!(server.names.lock().unwrap().is_empty());
+    assert_eq!(server.cleanup(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -104,7 +103,7 @@ async fn replacement_resets_one_lease_and_expiry_cannot_remove_its_successor() {
     )
     .unwrap();
     advance(Duration::from_secs(2)).await;
-    server.cleanup();
+    assert_eq!(server.cleanup(), 0);
     let answer = server.answer(NAME, None).unwrap();
     assert_eq!(answer.records.len(), 1);
     assert_eq!(answer.expires_at - Instant::now(), Duration::from_secs(18));
